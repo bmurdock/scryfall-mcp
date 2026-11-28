@@ -29,6 +29,10 @@ This repository is an MCP server for Scryfall-backed Magic: The Gathering workfl
 - Keep tests in `tests/**/*.test.ts`.
 - If a change affects tool contracts, include both success and failure-path coverage.
 
+## Updating the bundled rules
+
+Download the English Comprehensive Rules text from the [Wizards rules page](https://magic.wizards.com/en/rules) when updating `mtgrules.txt`. Preserve the effective-date header and use UTF-8 with LF line endings. Check a newly introduced rule using `query_rules`. If a format rule changes eligibility, update the relevant validator and its regression cases in the same change.
+
 ## Performance Guardrails
 
 - For large cached payloads, avoid `JSON.stringify()` as a hot-path size estimator. Prefer explicit size hints or cheap approximate sizing.

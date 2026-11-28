@@ -159,31 +159,37 @@ export class ScryfallMCPServer {
       const requestId = generateRequestId();
       const tool = this.tools.get(name);
 
-      mcpLogger.toolStart(requestId, name, args);
+      mcpLogger.toolStart(requestId, name);
 
       if (!tool) {
         const error = new ToolExecutionError(
           name,
           new Error("Tool not found"),
-          { args },
+          undefined,
           requestId
         );
-        mcpLogger.toolError(requestId, name, error, args);
+        ErrorMonitor.trackError(error.code, requestId);
+        mcpLogger.toolError(requestId, name, error);
         throw error;
       }
 
       try {
         const result = await withRequestSignal(extra?.signal, () => tool.execute(args));
-        mcpLogger.toolComplete(requestId, name);
+        if (result.isError) {
+          ErrorMonitor.trackError("TOOL_RESULT_ERROR", requestId);
+          mcpLogger.info({ requestId, toolName: name, phase: "error" }, "Tool returned an error");
+        } else {
+          mcpLogger.toolComplete(requestId, name);
+        }
         return result;
       } catch (error) {
         const toolError =
           error instanceof Error
-            ? new ToolExecutionError(name, error, { args }, requestId)
+            ? new ToolExecutionError(name, error, undefined, requestId)
             : wrapError(error, `Tool execution: ${name}`, requestId);
 
         ErrorMonitor.trackError(toolError.code, requestId);
-        mcpLogger.toolError(requestId, name, toolError, args);
+        mcpLogger.toolError(requestId, name, toolError);
         throw toolError;
       }
     });
@@ -271,14 +277,14 @@ export class ScryfallMCPServer {
       const requestId = generateRequestId();
       const prompt = this.prompts.get(name);
 
-      mcpLogger.request(requestId, "get_prompt", { promptName: name, args });
+      mcpLogger.request(requestId, "get_prompt", { promptName: name });
 
       if (!prompt) {
         const error = new PromptError(
           name,
           "get",
           new Error("Prompt not found"),
-          { args },
+          undefined,
           requestId
         );
         mcpLogger.error({ requestId, promptName: name, error }, "Prompt not found");
@@ -305,7 +311,7 @@ export class ScryfallMCPServer {
       } catch (error) {
         const promptError =
           error instanceof Error
-            ? new PromptError(name, "generate", error, { args }, requestId)
+            ? new PromptError(name, "generate", error, undefined, requestId)
             : wrapError(error, `Prompt generation: ${name}`, requestId);
 
         ErrorMonitor.trackError(promptError.code, requestId);

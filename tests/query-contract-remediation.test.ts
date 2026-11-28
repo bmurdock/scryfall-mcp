@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SearchCardsTool } from '../src/tools/search-cards.js';
+import { ShowCardSearchTool } from '../src/tools/show-card-search.js';
 import { RandomCardTool } from '../src/tools/random-card.js';
 import { QueryRulesTool } from '../src/tools/query-rules.js';
 import { NaturalLanguageParser } from '../src/natural-language/parser.js';
@@ -25,6 +26,28 @@ const searchResults = {
 };
 
 describe('query contract remediation', () => {
+  it('forwards tilde placeholders and converts embedded control whitespace to token separators in both search entry points', async () => {
+    const client = { searchCards: vi.fn().mockResolvedValue({ ...searchResults, total_cards: 0, data: [] }) };
+    const query = 'o:~\nt:creature';
+
+    const textResult = await new SearchCardsTool(client as never).execute({ query });
+    const widgetResult = await new ShowCardSearchTool(client as never).execute({ query });
+
+    expect(textResult.isError).not.toBe(true);
+    expect(widgetResult.isError).not.toBe(true);
+    expect(client.searchCards).toHaveBeenNthCalledWith(1, expect.objectContaining({ query: 'o:~ t:creature' }));
+    expect(client.searchCards).toHaveBeenNthCalledWith(2, expect.objectContaining({ query: 'o:~ t:creature' }));
+  });
+
+  it('rejects a query that is blank after non-whitespace controls are removed', () => {
+    const tool = new SearchCardsTool({ searchCards: vi.fn() } as never);
+
+    return expect(tool.execute({ query: '\x00' })).resolves.toMatchObject({
+      isError: true,
+      content: [expect.objectContaining({ text: expect.stringContaining('empty after removing control characters') })],
+    });
+  });
+
   it.each(['game:arena t:creature OR t:artifact', '(game:arena t:creature OR t:artifact)'])('keeps arena_only outside every branch of %s', async query => {
     const client = { searchCards: vi.fn().mockResolvedValue(searchResults) };
     const tool = new SearchCardsTool(client as never);

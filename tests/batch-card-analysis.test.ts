@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fetchCardsWithConcurrency } from '../src/tools/batch-card-analysis/fetcher.js';
-import { analyzeLegality, analyzePrices } from '../src/tools/batch-card-analysis/analyzers.js';
+import { analyzeLegality, analyzePrices, generateSuggestions } from '../src/tools/batch-card-analysis/analyzers.js';
 import { ScryfallAPIError } from '../src/types/mcp-types.js';
 
 describe('fetchCardsWithConcurrency', () => {
@@ -214,5 +214,52 @@ describe('batch card analyzers', () => {
 
     const expensiveSection = result.split('**Most Expensive Cards:**\n')[1] || '';
     expect(expensiveSection.indexOf('Premium Card')).toBeLessThan(expensiveSection.indexOf('Expensive Card'));
+  });
+
+  it.each([
+    ['eur', '€10', '€20'],
+    ['tix', 'TIX 10', 'TIX 20'],
+  ] as const)('uses %s in price categories and suggestions', (currency, category, threshold) => {
+    const cards = [{ name: 'Example', prices: { [currency]: '25.00' }, cmc: 1 }] as never;
+    expect(analyzePrices(cards, currency)).toContain(`Expensive (≥${category})`);
+    expect(generateSuggestions(cards, {
+      currency, include_suggestions: true, analysis_type: 'prices', card_list: ['Example'],
+    })).toContain(`expensive cards (≥${threshold})`);
+  });
+
+  it('suggests replacing banned/not-legal cards separately from repeated restricted copies', () => {
+    const cards = [
+      { id: 'restricted-1', name: 'Restricted Card', mana_cost: '', type_line: 'Artifact', oracle_text: '', cmc: 0,
+        legalities: { vintage: 'restricted' }, prices: { usd: '1.00' }, color_identity: [] },
+      { id: 'restricted-2', name: 'Restricted Card', mana_cost: '', type_line: 'Artifact', oracle_text: '', cmc: 0,
+        legalities: { vintage: 'restricted' }, prices: { usd: '1.00' }, color_identity: [] },
+      { id: 'banned', name: 'Banned Card', mana_cost: '', type_line: 'Artifact', oracle_text: '', cmc: 0,
+        legalities: { vintage: 'banned' }, prices: { usd: '1.00' }, color_identity: [] },
+      { id: 'not-legal', name: 'Not Legal Card', mana_cost: '', type_line: 'Artifact', oracle_text: '', cmc: 0,
+        legalities: { vintage: 'not_legal' }, prices: { usd: '1.00' }, color_identity: [] }
+    ];
+
+    const result = generateSuggestions(cards as never, {
+      format: 'vintage',
+      currency: 'usd',
+      include_suggestions: true,
+      analysis_type: 'legality',
+      card_list: cards.map(card => card.name)
+    });
+
+    expect(result).toContain('Consider replacing 2 cards that are not legal in vintage');
+    expect(result).toContain('Reduce 1 extra copy of restricted cards to meet the one-copy limit in vintage');
+  });
+
+  it('does not suggest a restricted-card change for a single Vintage copy', () => {
+    const card = {
+      id: 'restricted', name: 'Restricted Card', mana_cost: '', type_line: 'Artifact', oracle_text: '', cmc: 0,
+      legalities: { vintage: 'restricted' }, prices: { usd: '1.00' }, color_identity: []
+    };
+    const result = generateSuggestions([card] as never, {
+      format: 'vintage', currency: 'usd', include_suggestions: true, analysis_type: 'legality', card_list: [card.name]
+    });
+    expect(result).not.toContain('Restricted Cards:');
+    expect(result).not.toContain('Consider replacing');
   });
 });

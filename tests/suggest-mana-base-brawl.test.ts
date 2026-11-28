@@ -41,6 +41,32 @@ describe('SuggestManaBaseTool validation', () => {
     expect(result.content[0].text).toContain('Deck size must be between 40 and 250');
   });
 
+  it.each([
+    [100, 'commander'],
+    [100, 'brawl'],
+    [60, 'standardbrawl'],
+  ])('uses a %i-card default for %s', async (expectedDeckSize, format) => {
+    const result = await tool.execute({ color_requirements: 'WU', format });
+
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain(`Total Lands:`);
+    expect(result.content[0].text).toContain(`/${expectedDeckSize}`);
+  });
+
+  it('rejects formats outside the schema enum', async () => {
+    const result = await tool.execute({ color_requirements: 'WU', format: 'historic-brawl' });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Format must be one of');
+  });
+
+  it.each(['', null, false])('rejects a supplied empty or falsy format (%s)', async format => {
+    const result = await tool.execute({ color_requirements: 'WU', format } as never);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Format must be one of');
+  });
+
   it('rejects average_cmc values outside schema bounds', async () => {
     const result = await tool.execute({
       color_requirements: 'WU',

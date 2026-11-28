@@ -329,7 +329,7 @@ describe("HTTP transport entrypoint", () => {
     const runtime = createHttpAppServer({
       host: "127.0.0.1",
       port: 0,
-      sessionIdleMs: 5,
+      sessionIdleMs: 50,
       sessionCleanupIntervalMs: 5,
     });
     server = runtime.server;
@@ -367,7 +367,7 @@ describe("HTTP transport entrypoint", () => {
     expect(sessionId).toBeTruthy();
     await initialize.text();
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 100));
 
     const afterIdle = await fetch(baseUrl, {
       method: "POST",
@@ -438,6 +438,125 @@ describe("HTTP transport entrypoint", () => {
     expect(replacement.status).toBe(200);
     expect(replacement.headers.get("mcp-session-id")).toBeTruthy();
     await replacement.text();
+  });
+
+  it("keeps an active tool request alive through idle cleanup, then expires it after completion", async () => {
+    await closeRuntime?.();
+
+    const runtime = createHttpAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      sessionIdleMs: 5,
+      sessionCleanupIntervalMs: 5,
+    });
+    server = runtime.server;
+    closeRuntime = runtime.close;
+    const tools = (runtime.appServer as unknown as {
+      tools: Map<string, { execute: (args: unknown) => Promise<{ content: Array<{ type: string; text: string }> }> }>;
+    }).tools;
+    const tool = tools.get("suggest_mana_base");
+    expect(tool).toBeDefined();
+
+    let begin!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => { begin = resolve; });
+    const pendingResult = new Promise<void>((resolve) => { finish = resolve; });
+    tool!.execute = async () => {
+      begin();
+      await pendingResult;
+      return { content: [{ type: "text", text: "finished" }] };
+    };
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address() as AddressInfo;
+    const config = runtime.config as HttpServerConfig;
+    baseUrl = new URL(`http://127.0.0.1:${address.port}${config.mcpPath}`);
+
+    const client = new Client({ name: "active-tool-idle-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(baseUrl);
+    try {
+      await client.connect(transport);
+      const toolRequest = client.callTool({
+        name: "suggest_mana_base",
+        arguments: { color_requirements: "WU" },
+      });
+      void toolRequest.catch(() => undefined);
+      await started;
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      finish();
+      await expect(toolRequest).resolves.toMatchObject({ content: [{ type: "text", text: "finished" }] });
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const afterIdle = await fetch(baseUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": transport.sessionId!,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      });
+
+      expect(afterIdle.status).toBe(404);
+      await afterIdle.text();
+    } finally {
+      finish();
+      await transport.close().catch(() => undefined);
+    }
+  });
+
+  it("keeps an active bulk resource read alive through idle cleanup", async () => {
+    await closeRuntime?.();
+
+    const runtime = createHttpAppServer({
+      host: "127.0.0.1",
+      port: 0,
+      sessionIdleMs: 50,
+      sessionCleanupIntervalMs: 5,
+    });
+    server = runtime.server;
+    closeRuntime = runtime.close;
+    const resources = (runtime.appServer as unknown as {
+      resources: Map<string, { getData: () => Promise<string> }>;
+    }).resources;
+    const bulkResource = resources.get("card-database://bulk");
+    expect(bulkResource).toBeDefined();
+
+    let begin!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => { begin = resolve; });
+    const pendingResult = new Promise<void>((resolve) => { finish = resolve; });
+    bulkResource!.getData = async () => {
+      begin();
+      await pendingResult;
+      return "finished";
+    };
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address() as AddressInfo;
+    const config = runtime.config as HttpServerConfig;
+    baseUrl = new URL(`http://127.0.0.1:${address.port}${config.mcpPath}`);
+
+    const client = new Client({ name: "active-resource-idle-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(baseUrl);
+    try {
+      await client.connect(transport);
+      const read = client.readResource({ uri: "card-database://bulk" });
+      void read.catch(() => undefined);
+      await started;
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      finish();
+      await expect(read).resolves.toMatchObject({ contents: [{ text: "finished" }] });
+    } finally {
+      finish();
+      await transport.close().catch(() => undefined);
+    }
   });
 
   it("distinguishes missing and unknown session IDs for session methods", async () => {

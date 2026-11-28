@@ -14,7 +14,7 @@ The default `User-Agent` is `ScryfallMCPServer/<APP_VERSION>`, derived from `src
 
 ### Rate Limiting
 
-- Defaults to a 100 ms minimum interval between Scryfall requests.
+- Enforces at least 100 ms between general API request starts, including when `RATE_LIMIT_MS` is configured below 100.
 - Enforces a 500 ms minimum interval for Scryfall's documented 2/sec endpoints: `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`.
 - Records `429` responses, honors `Retry-After` when present, and delays later requests through the shared limiter.
 - Tracks repeated failures and uses a circuit-breaker path to avoid hammering an unhealthy upstream.

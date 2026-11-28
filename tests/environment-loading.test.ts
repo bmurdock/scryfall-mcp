@@ -81,5 +81,8 @@ describe("entrypoint environment loading", () => {
     ]) {
       expect(scripts[script]).toContain("--import dotenv/config");
     }
+
+    expect(scripts["dev:http:local"]).toContain("--local");
+    expect(scripts["dev:http:local"]).not.toMatch(/HTTP_(HOST|PORT)=/);
   });
 });

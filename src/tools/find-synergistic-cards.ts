@@ -6,7 +6,8 @@ import {
   buildBaseQuery,
   buildSynergyQueries,
   getFallbackQueries,
-  normalizeColorIdentity
+  normalizeColorIdentity,
+  resolveColorIdentityConstraint
 } from './find-synergistic-cards/query-builder.js';
 import {
   filterAndDeduplicateResults,
@@ -419,7 +420,7 @@ export class FindSynergisticCardsTool {
     return {
       format: params.format,
       arenaOnly: params.arena_only,
-      colorIdentity: params.color_identity ?? normalizeColorIdentity((focusCard?.color_identity || []).join('')),
+      colorIdentity: resolveColorIdentityConstraint(params.color_identity, focusCard),
     };
   }
 
@@ -436,6 +437,10 @@ export class FindSynergisticCardsTool {
     }
 
     if (constraints.colorIdentity) {
+      if (constraints.colorIdentity === 'c') {
+        return card.color_identity?.length === 0;
+      }
+
       const allowed = new Set(constraints.colorIdentity.split(''));
       const cardIdentity = normalizeColorIdentity((card.color_identity || []).join('')) ?? '';
       for (const color of cardIdentity) {

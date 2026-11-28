@@ -8,6 +8,8 @@ import { currentRequestSignal } from '../services/request-context.js';
 const RULES_PATH = fileURLToPath(new URL('../../mtgrules.txt', import.meta.url));
 const MAX_QUERY_LENGTH = 2000;
 const MAX_QUERY_TERMS = 32;
+const EFFECTIVE_DATE_PATTERN = /^These rules are effective as of (.+)\.$/m;
+const WORD_START_PATTERN = /^[\p{L}\p{M}\p{N}_]/u;
 
 /**
  * MCP Tool for searching Magic: The Gathering comprehensive rules
@@ -47,6 +49,7 @@ export class QueryRulesTool {
 
   private rulesContent: string | null = null;
   private rulesLines: string[] = [];
+  private rulesEffectiveDate: string | null = null;
 
   constructor() {
     this.loadRulesFile();
@@ -70,10 +73,12 @@ export class QueryRulesTool {
     try {
       this.rulesContent = readFileSync(RULES_PATH, 'utf-8');
       this.rulesLines = this.rulesContent.split('\n');
+      this.rulesEffectiveDate = this.rulesContent.match(EFFECTIVE_DATE_PATTERN)?.[1] ?? null;
     } catch (error) {
       mcpLogger.warn({ operation: 'rules_load', error }, 'Could not load MTG rules file');
       this.rulesContent = null;
       this.rulesLines = [];
+      this.rulesEffectiveDate = null;
     }
   }
 
@@ -168,7 +173,10 @@ export class QueryRulesTool {
       // Each literal term scans the line once; avoid repeated suffix scans from
       // unanchored lookaheads when a later term is absent.
       const words = [...new Set(params.query.toLowerCase().split(/\s+/).filter(Boolean))];
-      const patterns = words.map(word => new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'));
+      const patterns = words.map(word => new RegExp(
+        `${WORD_START_PATTERN.test(word) ? '(?<![\\p{L}\\p{M}\\p{N}_])' : ''}${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+        'iu'
+      ));
       matches = line => patterns.every(pattern => pattern.test(line));
     }
 
@@ -269,7 +277,7 @@ export class QueryRulesTool {
           content: [
             {
               type: 'text',
-              text: message
+              text: message + this.formatCorpusMetadata()
             }
           ]
         };
@@ -295,7 +303,7 @@ export class QueryRulesTool {
         content: [
           {
             type: 'text',
-            text: responseText
+            text: responseText.trimEnd() + this.formatCorpusMetadata()
           }
         ]
       };
@@ -325,5 +333,11 @@ export class QueryRulesTool {
         isError: true
       };
     }
+  }
+
+  private formatCorpusMetadata(): string {
+    return this.rulesEffectiveDate
+      ? `\n\n**Rules corpus effective:** ${this.rulesEffectiveDate}`
+      : '';
   }
 }

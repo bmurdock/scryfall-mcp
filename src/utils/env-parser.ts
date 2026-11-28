@@ -3,6 +3,7 @@
  */
 
 import { mcpLogger } from "../services/logger.js";
+import { RATE_LIMIT_CONFIG } from "../types/mcp-types.js";
 import { DEFAULT_SCRYFALL_USER_AGENT } from "../version.js";
 
 function logEnvFallback(kind: string, details: Record<string, unknown>, message: string): void {
@@ -139,7 +140,7 @@ export const EnvValidators = {
   /**
    * Rate limiter configuration
    */
-  rateLimitMs: (value?: string) => parseEnvInt(value, 100, 50, 5000),
+  rateLimitMs: (value?: string) => parseEnvInt(value, RATE_LIMIT_CONFIG.minInterval, RATE_LIMIT_CONFIG.minInterval, 5000),
   rateLimitQueueMax: (value?: string) => parseEnvInt(value, 500, 10, 50000),
   
   /**

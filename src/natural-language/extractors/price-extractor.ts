@@ -78,8 +78,10 @@ export class PricePatternEngine {
         } else if (pattern.type === 'min') {
           concept.min = parseFloat(match[1]);
         } else if (pattern.type === 'range') {
-          concept.min = parseFloat(match[1]);
-          concept.max = parseFloat(match[2]);
+          const first = parseFloat(match[1]);
+          const second = parseFloat(match[2]);
+          concept.min = Math.min(first, second);
+          concept.max = Math.max(first, second);
         } else if (pattern.type === 'exact') {
           concept.min = concept.max = parseFloat(match[1]);
         } else if (pattern.type === 'budget_general') {

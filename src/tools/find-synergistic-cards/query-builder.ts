@@ -124,6 +124,8 @@ export function normalizeColorIdentity(value: string | undefined): string | unde
   }
 
   const normalized = value.trim().toLowerCase();
+  if (normalized === 'c' || normalized === 'colorless') return 'c';
+
   const namedIdentities: Record<string, string> = {
     white: 'w',
     blue: 'u',
@@ -183,8 +185,21 @@ export function normalizeColorIdentity(value: string | undefined): string | unde
     : undefined;
 }
 
-function getCardColorIdentity(card: ScryfallCard): string | undefined {
-  return normalizeColorIdentity((card.color_identity || []).join(''));
+export function resolveColorIdentityConstraint(
+  requestedColorIdentity: string | undefined,
+  focusCard: ScryfallCard | null
+): string | undefined {
+  if (requestedColorIdentity !== undefined) {
+    return normalizeColorIdentity(requestedColorIdentity);
+  }
+
+  if (!focusCard?.color_identity) {
+    return undefined;
+  }
+
+  return focusCard.color_identity.length === 0
+    ? 'c'
+    : normalizeColorIdentity(focusCard.color_identity.join(''));
 }
 
 function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): string[] {
@@ -445,7 +460,7 @@ export function buildBaseQuery(params: Omit<SynergyParams, 'limit'>): string {
 
   const colorIdentity = normalizeColorIdentity(params.color_identity);
   if (colorIdentity) {
-    queryParts.push(`ci<=${colorIdentity}`);
+    queryParts.push(colorIdentity === 'c' ? 'ci:c' : `ci<=${colorIdentity}`);
   }
 
   return queryParts.length > 0 ? `${queryParts.join(' ')} ` : '';
@@ -458,7 +473,7 @@ export function buildSynergyQueries(
   const queries: string[] = [];
   const effectiveParams = {
     ...params,
-    color_identity: params.color_identity ?? (focusCard ? getCardColorIdentity(focusCard) : undefined),
+    color_identity: resolveColorIdentityConstraint(params.color_identity, focusCard),
   };
   const baseQuery = buildBaseQuery(effectiveParams);
 

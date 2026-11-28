@@ -1,3 +1,4 @@
+import { defaultDeckSize } from '../utils/deck-size.js';
 import { ValidationError } from '../types/mcp-types.js';
 import { formatManaBaseResponse } from './suggest-mana-base/formatter.js';
 import {
@@ -15,6 +16,8 @@ import {
   normalizeTrimmedString
 } from '../utils/input-normalization.js';
 
+const MANA_BASE_FORMATS = ['standard', 'modern', 'legacy', 'vintage', 'commander', 'pioneer', 'brawl', 'standardbrawl'];
+
 /**
  * MCP Tool for suggesting mana base composition and land recommendations
  */
@@ -31,14 +34,13 @@ export class SuggestManaBaseTool {
       },
       deck_size: {
         type: 'number',
-        default: 60,
         minimum: 40,
         maximum: 250,
-        description: 'Total deck size'
+        description: 'Total deck size. Defaults to 100 for Commander and Brawl and 60 for other formats.'
       },
       format: {
         type: 'string',
-        enum: ['standard', 'modern', 'legacy', 'vintage', 'commander', 'pioneer', 'brawl', 'standardbrawl'],
+        enum: MANA_BASE_FORMATS,
         description: 'Format to suggest lands for'
       },
       strategy: {
@@ -103,7 +105,13 @@ export class SuggestManaBaseTool {
     }
     const normalizedColors = [...new Set(colors)].join('');
 
-    const deckSize = params.deck_size ?? 60;
+    if (params.format !== undefined &&
+        (typeof normalizedFormat !== 'string' || !MANA_BASE_FORMATS.includes(normalizedFormat))) {
+      throw new ValidationError(`Format must be one of: ${MANA_BASE_FORMATS.join(', ')}`);
+    }
+
+    const format = typeof normalizedFormat === 'string' ? normalizedFormat : undefined;
+    const deckSize = params.deck_size ?? defaultDeckSize(format);
     if (typeof deckSize !== 'number' || deckSize < 40 || deckSize > 250) {
       throw new ValidationError('Deck size must be between 40 and 250');
     }
@@ -155,7 +163,7 @@ export class SuggestManaBaseTool {
     return {
       color_requirements: normalizedColors,
       deck_size: deckSize,
-      format: typeof normalizedFormat === 'string' ? normalizedFormat : undefined,
+      format,
       strategy,
       average_cmc: params.average_cmc,
       budget,

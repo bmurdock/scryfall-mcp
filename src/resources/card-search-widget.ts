@@ -176,7 +176,8 @@ const WIDGET_HTML = `<!doctype html>
       const state = {
         query: "",
         totalCards: 0,
-        cards: []
+        cards: [],
+        error: ""
       };
 
       const cardsNode = document.getElementById("cards");
@@ -190,11 +191,16 @@ const WIDGET_HTML = `<!doctype html>
 
       function render() {
         queryInput.value = state.query || queryInput.value;
-        summaryNode.textContent = state.totalCards > 0
+        summaryNode.textContent = state.error
+          ? "Search failed: " + state.error
+          : state.totalCards > 0
           ? state.totalCards + " total match" + (state.totalCards === 1 ? "" : "es")
           : "No cards loaded";
 
         cardsNode.replaceChildren();
+        if (state.error) {
+          return;
+        }
         if (!state.cards.length) {
           const empty = document.createElement("p");
           empty.className = "empty";
@@ -247,16 +253,33 @@ const WIDGET_HTML = `<!doctype html>
         try {
           const result = await window.openai.callTool("show_card_search", { query, limit: 8 });
           applyToolResult(result);
+        } catch (error) {
+          applyToolError(error, query);
         } finally {
           submitButton.disabled = false;
         }
       }
 
       function applyToolResult(toolResult) {
+        if (toolResult?.isError) {
+          applyToolError(toolResult, queryInput.value);
+          return;
+        }
         const data = toolResult?.structuredContent || window.openai?.toolOutput || {};
         state.query = text(data.query);
         state.totalCards = Number.isFinite(data.totalCards) ? data.totalCards : 0;
         state.cards = Array.isArray(data.cards) ? data.cards : [];
+        state.error = "";
+        render();
+      }
+
+      function applyToolError(error, attemptedQuery) {
+        const content = Array.isArray(error?.content) ? error.content : [];
+        const toolMessage = content.find(item => item?.type === "text" && typeof item.text === "string")?.text;
+        state.totalCards = 0;
+        state.cards = [];
+        state.query = text(attemptedQuery);
+        state.error = toolMessage || (error instanceof Error ? error.message : "Unable to search Scryfall.");
         render();
       }
 

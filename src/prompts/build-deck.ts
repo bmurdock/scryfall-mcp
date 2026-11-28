@@ -1,3 +1,4 @@
+import { defaultDeckSize } from '../utils/deck-size.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCardIdentifier } from '../utils/validators.js';
 import { formatCard } from '../utils/formatters.js';
@@ -66,6 +67,9 @@ export class BuildDeckPrompt {
         throw new ValidationError(`Card "${formattedCard.name}" is not legal in ${format} format (status: ${formatLegality})`);
       }
 
+      const deckSize = defaultDeckSize(format);
+      const hasCommander = ['commander', 'brawl', 'standardbrawl'].includes(format);
+
       // Generate deck building prompt
       const prompt = `# Deck Building Guide: ${formattedCard.name} in ${format.toUpperCase()}
 
@@ -122,13 +126,13 @@ Please create a comprehensive deck building guide covering:
 - Mana curve considerations
 
 ### 5. Complete Decklist Suggestion
-Provide a sample ${['commander', 'brawl'].includes(format) ? '100' : format === 'standardbrawl' ? '60' : '60'}-card decklist including:
-- Mainboard (${['commander', 'brawl'].includes(format) ? '99 cards + commander' : format === 'standardbrawl' ? '59 cards + commander' : '60 cards'})
-${!['commander', 'brawl', 'standardbrawl'].includes(format) ? '- Sideboard (15 cards)' : ''}
+Provide a sample ${deckSize}-card decklist including:
+- Mainboard (${hasCommander ? `${deckSize - 1} cards + commander` : `${deckSize} cards`})
+${!hasCommander ? '- Sideboard (15 cards)' : ''}
 - Specific card quantities and reasoning
 
-### 6. Sideboard Strategy ${['commander', 'brawl', 'standardbrawl'].includes(format) ? '(N/A for Singleton Formats)' : ''}
-${!['commander', 'brawl', 'standardbrawl'].includes(format) ? `
+### 6. Sideboard Strategy ${hasCommander ? '(N/A for Singleton Formats)' : ''}
+${!hasCommander ? `
 - Key matchups to sideboard against
 - Sideboard card recommendations
 - Sideboarding guide for common matchups
@@ -181,7 +185,7 @@ ${['brawl', 'standardbrawl'].includes(format) ? `
 - Arena meta and digital considerations
 - Singleton deck construction constraints
 - Commander color identity restrictions
-- ${format === 'brawl' ? 'Historic card pool (100 cards)' : 'Standard card pool (60 cards)'}
+- ${format === 'brawl' ? 'Historic' : 'Standard'} card pool (${deckSize} cards)
 - Arena-only card availability requirement
 - Best-of-one gameplay optimization
 ` : ''}

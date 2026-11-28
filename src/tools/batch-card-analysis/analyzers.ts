@@ -4,37 +4,47 @@ import { ValidatedBatchCardAnalysisParams } from './types.js';
 export const getPriceForCurrency = (prices: Prices, currency: string): string | undefined =>
   prices[currency as keyof Prices];
 
+function classifyLegality(cards: ScryfallCard[], format: NonNullable<ValidatedBatchCardAnalysisParams['format']>) {
+  let legalCount = 0;
+  let notLegalCount = 0;
+  const bannedCards: ScryfallCard[] = [];
+  const restrictedCards: ScryfallCard[] = [];
+  for (const card of cards) {
+    switch (card.legalities[format]) {
+      case 'legal':
+        legalCount++;
+        break;
+      case 'banned':
+        bannedCards.push(card);
+        break;
+      case 'restricted':
+        restrictedCards.push(card);
+        break;
+      default:
+        notLegalCount++;
+    }
+  }
+  return { legalCount, notLegalCount, bannedCards, restrictedCards };
+}
+
+const formatCurrencyAmount = (currency: string, amount: number): string => {
+  const normalizedCurrency = currency.toLowerCase();
+  if (normalizedCurrency === 'usd') return `$${amount}`;
+  if (normalizedCurrency === 'eur') return `€${amount}`;
+  return `TIX ${amount}`;
+};
+
 export function analyzeLegality(cards: ScryfallCard[], format?: ValidatedBatchCardAnalysisParams['format']): string {
   let result = `# Legality Analysis\n\n`;
   result += `**Total Cards:** ${cards.length}\n\n`;
 
   if (format) {
-    let legalCount = 0;
-    let bannedCount = 0;
-    let restrictedCount = 0;
-    let notLegalCount = 0;
-    const bannedCards: ScryfallCard[] = [];
-    const restrictedCards: ScryfallCard[] = [];
-
-    for (const card of cards) {
-      const legality = card.legalities[format];
-      if (legality === 'legal') {
-        legalCount += 1;
-      } else if (legality === 'banned') {
-        bannedCount += 1;
-        bannedCards.push(card);
-      } else if (legality === 'restricted') {
-        restrictedCount += 1;
-        restrictedCards.push(card);
-      } else {
-        notLegalCount += 1;
-      }
-    }
+    const { legalCount, notLegalCount, bannedCards, restrictedCards } = classifyLegality(cards, format);
 
     result += `**${format.toUpperCase()} Legality:**\n`;
     result += `- Legal: ${legalCount} cards\n`;
-    result += `- Banned: ${bannedCount} cards\n`;
-    result += `- Restricted: ${restrictedCount} cards\n`;
+    result += `- Banned: ${bannedCards.length} cards\n`;
+    result += `- Restricted: ${restrictedCards.length} cards\n`;
     result += `- Not Legal: ${notLegalCount} cards\n\n`;
 
     if (bannedCards.length > 0) {
@@ -123,9 +133,9 @@ export function analyzePrices(cards: ScryfallCard[], currency: string): string {
   result += `- Cards with Prices: ${pricedCards.length}/${cards.length}\n\n`;
 
   result += `**Price Categories:**\n`;
-  result += `- Expensive (≥$10): ${expensiveCount} cards\n`;
-  result += `- Moderate ($1-$10): ${moderateCount} cards\n`;
-  result += `- Budget (<$1): ${budgetCount} cards\n\n`;
+  result += `- Expensive (≥${formatCurrencyAmount(currency, 10)}): ${expensiveCount} cards\n`;
+  result += `- Moderate (${formatCurrencyAmount(currency, 1)}-${formatCurrencyAmount(currency, 10)}): ${moderateCount} cards\n`;
+  result += `- Budget (<${formatCurrencyAmount(currency, 1)}): ${budgetCount} cards\n\n`;
 
   if (expensiveCount > 0) {
     result += `**Most Expensive Cards:**\n`;
@@ -280,21 +290,31 @@ export function generateSuggestions(
   let suggestions = `\n\n# Suggestions\n\n`;
 
   if (params.format) {
-    const illegal = cards.filter(card => card.legalities[params.format!] !== 'legal');
-    if (illegal.length > 0) {
+    const { bannedCards, notLegalCount, restrictedCards } = classifyLegality(cards, params.format);
+    const illegalCount = bannedCards.length + notLegalCount;
+    if (illegalCount > 0) {
       suggestions += `**Format Compliance:**\n`;
-      suggestions += `- Consider replacing ${illegal.length} cards that are not legal in ${params.format}\n`;
+      suggestions += `- Consider replacing ${illegalCount} cards that are not legal in ${params.format}\n`;
+    }
+
+    const restrictedNames = new Set(restrictedCards.map(card => card.name.toLowerCase()));
+    const excessCopies = restrictedCards.length - restrictedNames.size;
+    if (excessCopies > 0) {
+      suggestions += `**Restricted Cards:**\n`;
+      suggestions += `- Reduce ${excessCopies} extra ${excessCopies === 1 ? 'copy' : 'copies'} of restricted cards to meet the one-copy limit in ${params.format}\n`;
     }
   }
 
+  const suggestionCurrency = params.currency || 'usd';
+  const suggestionThreshold = formatCurrencyAmount(suggestionCurrency, 20);
   const expensiveCards = cards.filter(card => {
-    const price = parseFloat(getPriceForCurrency(card.prices, params.currency || 'usd') || '0');
+    const price = parseFloat(getPriceForCurrency(card.prices, suggestionCurrency) || '0');
     return price >= 20;
   });
 
   if (expensiveCards.length > 0) {
     suggestions += `**Budget Optimization:**\n`;
-    suggestions += `- Consider finding alternatives for ${expensiveCards.length} expensive cards (≥$20)\n`;
+    suggestions += `- Consider finding alternatives for ${expensiveCards.length} expensive cards (≥${suggestionThreshold})\n`;
   }
 
   const highCmc = cards.filter(card => (card.cmc || 0) >= 6).length;

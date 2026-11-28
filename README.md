@@ -21,9 +21,9 @@ The project currently supports:
 - `build_scryfall_query`: Convert natural language into an explainable Scryfall query.
 - `search_format_staples`: Search format-legal candidates using disclosed price and ordering heuristics, not tournament metagame data.
 - `search_alternatives`: Find candidates using disclosed price, type, and mana-value heuristics; results are not verified functional replacements or upgrades.
-- `find_synergistic_cards`: Find synergy pieces for a card, theme, or archetype.
-- `batch_card_analysis`: Analyze multiple cards for legality, prices, synergy, or composition.
-- `validate_brawl_commander`: Check Brawl and Standard Brawl commander legality.
+- `find_synergistic_cards`: Find synergy pieces for a card, theme, or archetype. A card with a colorless identity defaults to colorless candidates.
+- `batch_card_analysis`: Analyze multiple cards for legality, prices, synergy, or composition. Legality suggestions account for restricted-card copy limits. Price categories use the selected currency.
+- `validate_brawl_commander`: Check Brawl and Standard Brawl commander eligibility, format legality, and Arena availability. Eligible types include legendary Vehicles and legendary Spacecraft with a power/toughness box.
 - `analyze_deck_composition`: Evaluate deck lists for curve, colors, and structural issues.
 - `suggest_mana_base`: Recommend land counts and fixing packages from color requirements.
 - `show_card_search`: Render a ChatGPT Apps widget for visual Scryfall card search results.
@@ -109,7 +109,7 @@ ngrok http 3000
 
 Then connect the tunneled `https://.../mcp` URL in ChatGPT Developer Mode. Refresh the app after changing tool descriptors, widget resources, or metadata so ChatGPT reloads the current MCP surface.
 
-The current ChatGPT-facing widget is `show_card_search`, which returns concise `structuredContent` for the model and renders `ui://widget/card-search.html` in ChatGPT. The widget is read-only against Scryfall, uses Scryfall image URLs, and keeps its CSP resource allowlist limited to `https://cards.scryfall.io`.
+The current ChatGPT-facing widget is `show_card_search`, which returns concise `structuredContent` for the model and renders `ui://widget/card-search.html` in ChatGPT. The widget is read-only against Scryfall, uses Scryfall image URLs, and keeps its CSP resource allowlist limited to `https://cards.scryfall.io`. If a follow-up search fails, the widget displays the error so you can correct the query or retry.
 
 ## Setup
 
@@ -192,13 +192,13 @@ See [.env.example](./.env.example) for the canonical values. The main variables 
 
 Operational notes:
 
-- `query_rules` accepts up to 2,000 characters and 32 distinct words. Flexible matching requires every term; scans yield periodically so request cancellation can interrupt them.
-- Search price bounds apply to the complete query, including all `OR` branches. Search inputs support mana-symbol braces, split-card separators, and Unicode names.
+- `query_rules` accepts up to 2,000 characters and 32 distinct words. Results and empty searches include the effective date of the bundled rules. Flexible matching accepts literal terms such as `+1/+1` and `{T}` and requires every term. Scans yield periodically to support cancellation.
+- Search price bounds apply to the complete query, including all `OR` branches. Search inputs support mana-symbol braces, split-card separators, Unicode names, and the Scryfall self-reference operator (`o:~`). Tabs and line breaks can separate query terms.
 - Natural-language numeric price constraints require monetary context, such as `$`, `tix`, or `price`; power and mana comparisons are not treated as prices. Query testing treats Scryfall's no-match HTTP 404 as an empty result eligible for broadening while retaining an explicit `price_budget` cap.
-- Natural-language queries preserve `€` price constraints and distinguish whole color words, negated colors, exact colors, and multicolor requests. Price explanations retain USD, EUR, or TIX units.
-- Deck composition reports a nonland average mana value for curve advice. Displayed curves include lands, and batch analysis groups all mana values of seven or more into one `7+` bucket.
+- Natural-language queries preserve `€` price constraints and distinguish whole color words, negated colors, exact colors, and multicolor requests. Price explanations retain USD, EUR, or TIX units. A range such as “between $20 and $5” covers $5 through $20.
+- Deck composition includes the Arena Deck and Commander sections and skips Sideboard and Companion. Each card contributes to every applicable type in the breakdown. Curve advice uses the nonland average mana value. Displayed curves include lands, and batch analysis groups all mana values of seven or more into one `7+` bucket.
 - Scryfall API calls are globally serialized by the shared rate limiter. Batch tools may schedule multiple local lookups, but upstream Scryfall request completion remains one-at-a-time by design.
-- The default pacing is 100 ms for general API endpoints and at least 500 ms for Scryfall's 2/sec card endpoints: `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`.
+- The minimum interval between request starts is 100 ms for general API endpoints and 500 ms for `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`. Set `RATE_LIMIT_MS` higher to slow requests further.
 - HTTP 429 responses are not retried automatically. The server records Scryfall's throttle window and delays the next request start so callers can decide whether to retry.
 - Throttle windows accept both seconds and HTTP-date `Retry-After` values, including when a 429 response has a non-JSON body.
 - `CACHE_MAX_MEMORY_MB` controls whether large in-memory snapshots, including `card-database://bulk`, can be retained. Bulk resource rebuilds stream to a temp file first; oversized snapshots remain on disk for warm reads instead of being retained in the cache. Each MCP resource response still materializes the complete serialized bulk payload required by the resource protocol, so callers should allow memory proportional to that response size.
@@ -212,9 +212,9 @@ Operational notes:
 - Cancelling an MCP tool, prompt, or resource read stops its queued Scryfall work. A lookup or resource read shared with another active caller continues until that caller completes or cancels. Bulk resource cancellation stops the stream and cleans up the incomplete snapshot; shutdown waits for active bulk rebuild cleanup.
 - The stdio server shuts down when its client closes input. Malformed HTTP URLs or Host headers return HTTP 400 without terminating the server.
 - Prompt validation errors retain their actionable message and use the MCP invalid-parameters error code. Upstream prompt errors include safe status or retry information.
-- `suggest_mana_base` returns heuristic land counts and cycle categories; individual card legality and color compatibility still require verification. All allocated slots are included, with a generic fixing category when no specific cycle is available. Special land requirements are currently unsupported and nonempty `special_requirements` inputs return a validation error.
+- `suggest_mana_base` defaults to 100 cards for Commander and Brawl and 60 for Standard Brawl and the other supported formats. You can supply `deck_size` explicitly. The tool returns heuristic land counts and cycle categories. Verify individual cards for legality and color compatibility. All allocated slots are included, with a generic fixing category when no specific cycle is available. Special land requirements are currently unsupported and nonempty `special_requirements` inputs return a validation error.
 - Deck-scale tools may return partial analysis or an explicit retry-after message when Scryfall throttles the underlying card lookups.
-- Streamable HTTP sessions expire after `HTTP_SESSION_IDLE_MS` and are checked by `HTTP_SESSION_CLEANUP_INTERVAL_MS`.
+- An in-flight MCP POST keeps its session alive. The idle interval (`HTTP_SESSION_IDLE_MS`) starts again when the last POST finishes. A standalone GET event stream can expire after this interval. Cleanup checks run every `HTTP_SESSION_CLEANUP_INTERVAL_MS`.
 - Requests with expired or unknown HTTP session IDs return 404; clients recover by initializing a new session without the old ID. Requests missing a required session ID return 400.
 - Non-loopback HTTP bindings require bearer-token authentication and `HTTP_TRUST_PROXY_TLS=true`, which asserts that a trusted HTTPS proxy or tunnel protects the plaintext listener. Origin allowlists remain an additional browser policy, not an authentication mechanism.
 - `GET /health` is a readiness check: it returns HTTP 503 when a required service is degraded, including while the Scryfall circuit breaker is open.
@@ -304,6 +304,7 @@ Windows path: `%APPDATA%/Claude/claude_desktop_config.json`
 - Search responses, card details, prices, sets, and bulk snapshots are cached with bounded in-memory limits.
 - The bulk card resource streams rebuilds through disk and stores a pre-serialized snapshot to keep repeated reads cheap. Cache retention is bounded, but producing a bulk resource response still requires the full serialized response text in process memory.
 - Set filtering is derived from one canonical cached `/sets` dataset to avoid incorrect filtered cache reuse.
+- The monitoring report counts tool responses with `isError: true` under `TOOL_RESULT_ERROR`. Tool and prompt dispatcher logs omit caller argument objects, including in serialized failure details.
 - Health checks are available through `ScryfallMCPServer.healthCheck()` and the HTTP `/health` endpoint.
 - If an MCP connector reports a JSON-RPC/SSE deserialization error, compare it against the raw HTTP smoke path:
 

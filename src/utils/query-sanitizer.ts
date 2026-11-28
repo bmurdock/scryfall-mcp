@@ -9,13 +9,14 @@ const MAX_QUERY_LENGTH = 2000;
 /**
  * Unicode names and common Scryfall syntax, including mana symbols and split names.
  */
-const ALLOWED_QUERY_CHARS = /^[\p{L}\p{M}\p{N}_\s\-:;,.()[\]{}/"'>=<!+*&|]+$/u;
+const ALLOWED_QUERY_CHARS = /^[\p{L}\p{M}\p{N}_\s\-:;,.()[\]{}/"'>=<!+*&|~]+$/u;
 
 /**
  * Control characters that should be removed from queries
  */
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_REGEX = /[\x00-\x1F\x7F-\x9F]/g;
+const TOKEN_SEPARATING_WHITESPACE_REGEX = /[\t\n\v\f\r\x85]/g;
 
 /**
  * Sanitizes user-provided search queries
@@ -37,8 +38,16 @@ export function sanitizeQuery(query: string): string {
     throw new ValidationError(`Query is too long (max ${MAX_QUERY_LENGTH} characters)`);
   }
 
-  // Remove control characters
-  sanitized = sanitized.replace(CONTROL_CHARS_REGEX, '');
+  // Normalize embedded control whitespace to separators. Remove other control
+  // characters rather than broadening the query grammar for them.
+  sanitized = sanitized
+    .replace(TOKEN_SEPARATING_WHITESPACE_REGEX, ' ')
+    .replace(CONTROL_CHARS_REGEX, '')
+    .trim();
+
+  if (sanitized.length === 0) {
+    throw new ValidationError('Query cannot be empty after removing control characters');
+  }
 
   // Check for allowed characters
   if (!ALLOWED_QUERY_CHARS.test(sanitized)) {

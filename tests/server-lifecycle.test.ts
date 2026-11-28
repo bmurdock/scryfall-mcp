@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createConfiguredServer } from '../src/server.js';
 import { RateLimitError, ScryfallAPIError } from '../src/types/mcp-types.js';
@@ -57,6 +58,31 @@ describe('server lifecycle and protocol boundaries', () => {
       if (child.exitCode === null) child.kill('SIGTERM');
       await exited;
     }
+  });
+
+  it('omits sensitive arguments from serialized tool and prompt failure logs', async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: ['--import', 'tsx', 'src/index.ts'],
+      env: { NODE_ENV: 'test', LOG_LEVEL: 'info' }, stderr: 'pipe',
+    });
+    let logs = '';
+    transport.stderr!.on('data', chunk => { logs += chunk.toString(); });
+    const client = new Client({ name: 'log-redaction-test', version: '1' });
+    const marker = 'synthetic-redaction-marker';
+    try {
+      await client.connect(transport);
+      await expect(client.callTool({ name: 'unknown_tool', arguments: {
+        query: marker, nested: { apiToken: marker },
+      } })).rejects.toThrow();
+      await expect(client.getPrompt({ name: 'build_deck', arguments: {
+        password: marker,
+      } })).rejects.toThrow();
+    } finally {
+      await client.close();
+    }
+    expect(logs).toContain('Tool execution failed');
+    expect(logs).toContain('Prompt generation failed');
+    expect(logs).not.toContain(marker);
   });
 
   it('preserves actionable prompt validation errors over the MCP wire', async () => {

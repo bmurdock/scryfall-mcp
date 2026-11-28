@@ -147,6 +147,13 @@ describe('Natural Language Query Builder', () => {
       expect(result[0].max).toBe(20);
     });
 
+    it('normalizes descending price ranges', () => {
+      const result = priceEngine.extract('between $20 and $5');
+
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({ min: 5, max: 20, currency: 'usd' });
+    });
+
     it('should detect budget conditions', () => {
       const result = priceEngine.extract('budget cards under $5');
       

@@ -1,10 +1,38 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { RateLimiter } from "../src/services/rate-limiter.js";
 import { RateLimitError } from "../src/types/mcp-types.js";
+import { ScryfallClient } from "../src/services/scryfall-client.js";
+import { expectLog } from "./helpers/expected-logs.js";
 
 describe("RateLimiter", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("enforces the production pacing floors for general and card requests", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("RATE_LIMIT_MS", "50");
+    const starts: number[] = [];
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      starts.push(Date.now());
+      return Response.json({ data: [] });
+    }));
+    expectLog("warn", "Environment variable value 50 is below minimum 100. Using minimum value.");
+    const client = new ScryfallClient();
+    try {
+      const requests = (async () => {
+        await client.getBulkDataInfo();
+        await client.getSets();
+        await client.getRandomCard();
+      })();
+      await vi.advanceTimersByTimeAsync(600);
+      await requests;
+      expect(starts.map(start => start - starts[0])).toEqual([0, 100, 600]);
+    } finally {
+      client.destroy();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("allows one recovery probe after the circuit cooldown", async () => {

@@ -5,6 +5,7 @@ import {
   type Server as NodeHttpServer,
   type ServerResponse,
 } from "node:http";
+import { pathToFileURL } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { createSdkServer, MCP_SERVER_INFO, ScryfallMCPServer } from "./server.js";
@@ -16,6 +17,7 @@ type SessionTransportRecord = {
   sdkServer: ReturnType<typeof createSdkServer>;
   transport: StreamableHTTPServerTransport;
   lastAccessedAt: number;
+  activeRequests: number;
 };
 
 export type HttpServerConfig = {
@@ -191,7 +193,12 @@ async function createSessionTransport(
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (sessionId) => {
-      sessionTransports.set(sessionId, { sdkServer, transport, lastAccessedAt: Date.now() });
+      sessionTransports.set(sessionId, {
+        sdkServer,
+        transport,
+        lastAccessedAt: Date.now(),
+        activeRequests: 0,
+      });
     },
   });
 
@@ -225,7 +232,7 @@ function createIdleSessionCleanup(
     const now = Date.now();
 
     for (const [sessionId, record] of sessionTransports.entries()) {
-      if (now - record.lastAccessedAt <= config.sessionIdleMs) {
+      if (record.activeRequests > 0 || now - record.lastAccessedAt <= config.sessionIdleMs) {
         continue;
       }
 
@@ -295,6 +302,20 @@ async function handleMcpRequest(
 
     if (existingTransport) {
       touchSession(existingTransport);
+      existingTransport.activeRequests++;
+      let released = false;
+      const release = () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        existingTransport.activeRequests--;
+        touchSession(existingTransport);
+        res.off("finish", release);
+        res.off("close", release);
+      };
+      res.once("finish", release);
+      res.once("close", release);
       await existingTransport.transport.handleRequest(req, res, parsedBody);
       return;
     }
@@ -415,7 +436,11 @@ export function createHttpAppServer(overrides: CreateHttpServerOverrides = {}): 
 }
 
 async function main() {
-  const runtime = createHttpAppServer();
+  const runtime = createHttpAppServer(
+    process.argv.includes("--local")
+      ? { host: DEFAULT_HTTP_HOST, port: DEFAULT_HTTP_PORT }
+      : {}
+  );
 
   await new Promise<void>((resolve, reject) => {
     runtime.server.once("error", reject);
@@ -452,7 +477,7 @@ async function main() {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     mcpLogger.fatal({ operation: "startup", transport: "streamable_http", error }, "Unhandled HTTP startup error");
     process.exit(1);

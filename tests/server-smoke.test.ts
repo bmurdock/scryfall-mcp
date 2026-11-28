@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ErrorMonitor, mcpLogger } from '../src/services/logger.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ScryfallMCPServer, createConfiguredServer } from '../src/server.js';
 
@@ -46,6 +47,26 @@ describe('MCP server smoke tests', () => {
   afterEach(async () => {
     await appServer.destroy();
     vi.clearAllMocks();
+  });
+
+  it('tracks a returned tool error once and preserves the client response', async () => {
+    const before = ErrorMonitor.getErrorStats().TOOL_RESULT_ERROR ?? 0;
+    const complete = vi.spyOn(mcpLogger, 'toolComplete');
+    try {
+      const result = await invokeRequest(sdkServer, 'tools/call', {
+        name: 'search_cards', arguments: { query: '' },
+      });
+      expect(result).toMatchObject({ isError: true, content: [{ type: 'text' }] });
+      expect(ErrorMonitor.getErrorStats().TOOL_RESULT_ERROR).toBe(before + 1);
+      expect(complete).not.toHaveBeenCalled();
+      await invokeRequest(sdkServer, 'tools/call', {
+        name: 'suggest_mana_base', arguments: { color_requirements: 'WU' },
+      });
+      expect(complete).toHaveBeenCalledOnce();
+      expect(ErrorMonitor.getErrorStats().TOOL_RESULT_ERROR).toBe(before + 1);
+    } finally {
+      complete.mockRestore();
+    }
   });
 
   it('lists registered tools through the MCP server handler', async () => {

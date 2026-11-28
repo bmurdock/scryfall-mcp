@@ -57,6 +57,19 @@ const MAX_TOTAL_CARDS = 10_000;
 const MAX_CARD_QUANTITY = 1_000;
 const MAX_MANA_CURVE_BAR_WIDTH = 40;
 
+// Comprehensive Rules 205.2a. Values preserve the labels used in deck reports.
+const CARD_TYPE_LABELS = new Map([
+  ['artifact', 'artifacts'], ['battle', 'battles'], ['conspiracy', 'conspiracies'],
+  ['creature', 'creatures'], ['dungeon', 'dungeons'], ['enchantment', 'enchantments'],
+  ['instant', 'instants'], ['kindred', 'kindreds'], ['land', 'lands'],
+  ['phenomenon', 'phenomena'], ['plane', 'planes'], ['planeswalker', 'planeswalkers'],
+  ['scheme', 'schemes'], ['sorcery', 'sorceries'], ['vanguard', 'vanguards'],
+]);
+
+function faceTypeWords(typeLine: string): string[] {
+  return typeLine.split(/—| - /, 1)[0].trim().toLowerCase().split(/\s+/);
+}
+
 function getExpectedLandCount(format: string | undefined, totalCards: number): number {
   if (format === 'commander') {
     return 37;
@@ -71,10 +84,20 @@ function getExpectedLandCount(format: string | undefined, totalCards: number): n
 
 export function parseDeckListEntries(deckList: string): DeckCardEntry[] {
   const quantities = new Map<string, number>();
+  let includeSection = true;
 
   for (const rawLine of deckList.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line === 'Commander' || line === 'Deck') {
+    const section = line.toLowerCase();
+    if (section === 'commander' || section === 'deck' || section === 'main' || section === 'main deck') {
+      includeSection = true;
+      continue;
+    }
+    if (section === 'sideboard' || section === 'companion') {
+      includeSection = false;
+      continue;
+    }
+    if (!line || !includeSection) {
       continue;
     }
 
@@ -336,7 +359,7 @@ export class AnalyzeDeckCompositionTool {
       const quantity = entry.quantity;
       analysis.totalCards += quantity;
       const cmc = card.cmc || 0;
-      const types = card.type_line?.toLowerCase() || '';
+      const faceTypes = (card.type_line ?? '').split(' // ').map(faceTypeWords);
       const colors = card.color_identity || [];
       const rarity = card.rarity || 'common';
       const price = parseFloat(card.prices?.usd || '0');
@@ -345,33 +368,20 @@ export class AnalyzeDeckCompositionTool {
       analysis.manaCurve[cmc] = (analysis.manaCurve[cmc] || 0) + quantity;
       // The curve lists all cards, but spell-curve advice must exclude lands.
       // A spell with a land back face still contributes its front-face value.
-      const frontType = (card.card_faces?.[0]?.type_line ?? card.type_line ?? '').split(' // ')[0].toLowerCase();
-      if (!frontType.includes('land')) {
+      const frontTypes = card.card_faces?.[0]?.type_line ? faceTypeWords(card.card_faces[0].type_line) : faceTypes[0];
+      if (!frontTypes.includes('land')) {
         totalCMC += cmc * quantity;
         nonlandCount += quantity;
       }
       
-      // Type breakdown
-      if (types.includes('creature')) {
-        analysis.typeBreakdown.creatures = (analysis.typeBreakdown.creatures || 0) + quantity;
-      } else if (types.includes('instant')) {
-        analysis.typeBreakdown.instants = (analysis.typeBreakdown.instants || 0) + quantity;
-      } else if (types.includes('sorcery')) {
-        analysis.typeBreakdown.sorceries = (analysis.typeBreakdown.sorceries || 0) + quantity;
-      } else if (types.includes('artifact')) {
-        analysis.typeBreakdown.artifacts = (analysis.typeBreakdown.artifacts || 0) + quantity;
-      } else if (types.includes('enchantment')) {
-        analysis.typeBreakdown.enchantments = (analysis.typeBreakdown.enchantments || 0) + quantity;
-      } else if (types.includes('planeswalker')) {
-        analysis.typeBreakdown.planeswalkers = (analysis.typeBreakdown.planeswalkers || 0) + quantity;
+      // A card contributes its quantity once to each applicable type, even across faces.
+      for (const type of new Set(faceTypes.flat())) {
+        const label = CARD_TYPE_LABELS.get(type);
+        if (label) {
+          analysis.typeBreakdown[label] = (analysis.typeBreakdown[label] || 0) + quantity;
+        }
       }
 
-      // Land membership is independent because cards such as Artifact Lands
-      // and Land Creatures still count toward deck land totals.
-      if (types.includes('land')) {
-        analysis.typeBreakdown.lands = (analysis.typeBreakdown.lands || 0) + quantity;
-      }
-      
       // Color breakdown
       for (const color of colors) {
         analysis.colorBreakdown[color] = (analysis.colorBreakdown[color] || 0) + quantity;

@@ -36,6 +36,25 @@ describe('parseDeckListEntries', () => {
       { name: 'Island', quantity: 5 },
     ]);
   });
+
+  it('includes commander and main-deck entries but excludes companion and sideboard sections', () => {
+    expect(parseDeckListEntries([
+      'Commander',
+      '1 Atraxa, Praetors\' Voice',
+      'Deck',
+      '1 Sol Ring',
+      'Sideboard',
+      '1 Fae of Wishes',
+      'Companion',
+      '1 Jegantha, the Wellspring',
+      'Main Deck',
+      '1 Arcane Signet',
+    ].join('\n'))).toEqual([
+      { name: 'Atraxa, Praetors\' Voice', quantity: 1 },
+      { name: 'Sol Ring', quantity: 1 },
+      { name: 'Arcane Signet', quantity: 1 },
+    ]);
+  });
 });
 
 describe('AnalyzeDeckCompositionTool Brawl land recommendations', () => {
@@ -202,6 +221,43 @@ describe('AnalyzeDeckCompositionTool Brawl land recommendations', () => {
     });
 
     expect(result.content[0].text).toContain('7+ CMC: 2');
+  });
+
+  it('counts each main-deck type by quantity and skips lookups for excluded sections', async () => {
+    const getCard = vi.fn().mockResolvedValue({
+      ...optCard,
+      name: 'Steel Overseer',
+      type_line: 'Artifact Creature — Construct',
+    });
+    const tool = new AnalyzeDeckCompositionTool({ getCard } as never);
+    const result = await tool.execute({
+      deck_list: 'Deck\n2 Steel Overseer\nSideboard\n1 Duress\nCompanion\n1 Jegantha, the Wellspring',
+    });
+
+    expect(result.isError).toBeUndefined();
+    expect(getCard.mock.calls.map(([params]) => params.identifier)).toEqual(['Steel Overseer']);
+    expect(result.content[0].text).toContain('Total Cards: 2');
+    expect(result.content[0].text).toContain('creatures: 2');
+    expect(result.content[0].text).toContain('artifacts: 2');
+  });
+});
+
+describe('deck report type lines', () => {
+  it('counts kindred, battle, and repeated face types by quantity', async () => {
+    const tool = new AnalyzeDeckCompositionTool({
+      getCard: async ({ identifier }: { identifier: string }) => ({
+        ...optCard,
+        name: identifier,
+        type_line: identifier === 'Nameless Inversion' ? 'Kindred Instant — Shapeshifter'
+          : 'Battle — Siege // Battle — Siege',
+      }),
+    } as never);
+
+    const result = await tool.execute({ deck_list: '2 Nameless Inversion\n1 Double-faced Battle' });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('kindreds: 2');
+    expect(result.content[0].text).toContain('instants: 2');
+    expect(result.content[0].text).toContain('battles: 1');
   });
 });
 

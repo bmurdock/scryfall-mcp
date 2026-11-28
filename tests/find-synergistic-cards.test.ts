@@ -134,6 +134,49 @@ describe("buildSynergyQueries", () => {
     expect(queries.length).toBeGreaterThan(0);
     expect(queries.every(query => query.startsWith('legal:brawl -t:land game:arena ci<=ur '))).toBe(true);
   });
+
+  it("leaves theme-only searches unrestricted when no color identity is supplied", () => {
+    const queries = buildSynergyQueries(null, {
+      focus_card: "artifact token theme",
+      include_lands: true,
+      limit: 20,
+      arena_only: false,
+    });
+
+    expect(queries).not.toHaveLength(0);
+    expect(queries.every(query => !query.includes("ci:"))).toBe(true);
+  });
+
+  it("restricts a colorless focus card to colorless identities instead of leaving results unrestricted", () => {
+    const params = {
+      focus_card: "Karn, the Great Creator",
+      include_lands: true,
+      limit: 20,
+      arena_only: false,
+    };
+
+    const queries = buildSynergyQueries(makeCard({
+      name: "Karn, the Great Creator",
+      type_line: "Legendary Planeswalker — Karn",
+      color_identity: [],
+    }), params);
+
+    expect(queries).not.toHaveLength(0);
+    expect(queries.every(query => query.includes('ci:c'))).toBe(true);
+  });
+
+  it.each(["C", "colorless"])('supports explicit colorless identity %s', colorIdentity => {
+    const queries = buildSynergyQueries(null, {
+      focus_card: "artifact theme",
+      include_lands: true,
+      limit: 20,
+      arena_only: false,
+      color_identity: colorIdentity,
+    });
+
+    expect(queries).not.toHaveLength(0);
+    expect(queries.every(query => query.includes('ci:c'))).toBe(true);
+  });
 });
 
 describe("FindSynergisticCardsTool", () => {
@@ -316,6 +359,35 @@ describe("FindSynergisticCardsTool", () => {
     expect(result.content[0].text).toContain(
       "Filtered 3 cards that did not match legality, Arena, or color-identity constraints."
     );
+  });
+
+  it("filters colored cards for a colorless focus card while leaving theme searches unrestricted", async () => {
+    const colorlessFocus = makeCard({
+      name: "Karn, the Great Creator",
+      type_line: "Legendary Planeswalker — Karn",
+      color_identity: [],
+    });
+    const colorlessCandidate = createCard("colorless-candidate", "semantic", { name: "Colorless Candidate" });
+    const coloredCandidate = createCard("colored-candidate", "semantic", {
+      name: "Colored Candidate",
+      color_identity: ["U"],
+    });
+    const searchCards = vi.fn().mockResolvedValue({
+      object: "list",
+      total_cards: 2,
+      has_more: false,
+      data: [colorlessCandidate, coloredCandidate],
+    });
+    const tool = new FindSynergisticCardsTool({
+      getCard: vi.fn().mockResolvedValue(colorlessFocus),
+      searchCards,
+    } as never);
+
+    const result = await tool.execute({ focus_card: "Karn, the Great Creator", limit: 2 });
+
+    expect(result.content[0].text).toContain("Colorless Candidate");
+    expect(result.content[0].text).not.toContain("Colored Candidate");
+    expect(result.content[0].text).toContain("Filtered 1 cards");
   });
 });
 

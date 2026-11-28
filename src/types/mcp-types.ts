@@ -170,7 +170,7 @@ export const REQUIRED_HEADERS = {
   // Note: Accept-Encoding removed to avoid gzip parsing issues in Node.js
 } as const;
 
-// Rate Limiting Configuration (Scryfall requires 50-100ms between requests)
+// General API pacing. The client applies a higher floor to card endpoints.
 export const RATE_LIMIT_CONFIG = {
   minInterval: 100, // 100ms minimum between requests (10 requests per second max)
   maxRetries: 3,

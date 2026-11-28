@@ -183,20 +183,32 @@ export class ValidateBrawlCommanderTool {
     let formatLegal = false;
     let arenaAvailable = false;
 
-    // Check if card is legendary
-    const isLegendary = card.type_line?.toLowerCase().includes('legendary') || false;
-    
-    // Check if card is a creature or planeswalker
-    const isCreature = card.type_line?.toLowerCase().includes('creature') || false;
-    const isPlaneswalker = card.type_line?.toLowerCase().includes('planeswalker') || false;
-    
-    commanderEligible = isLegendary && (isCreature || isPlaneswalker);
+    // Commander eligibility is evaluated from the card's front face. This is
+    // relevant to transforming and modal double-faced cards in the command zone.
+    const commanderFace = card.card_faces?.[0] ?? card;
+    const typeLine = commanderFace.type_line?.toLowerCase() ?? '';
+    const isLegendary = typeLine.includes('legendary');
+    const isCreature = typeLine.includes('creature');
+    const isPlaneswalker = typeLine.includes('planeswalker');
+    const isVehicle = /\bvehicle\b/.test(typeLine);
+    const isSpacecraft = /\bspacecraft\b/.test(typeLine);
+    const hasPrintedPowerAndToughness = commanderFace.power !== undefined && commanderFace.toughness !== undefined;
+
+    commanderEligible = isLegendary && (
+      isCreature ||
+      isPlaneswalker ||
+      isVehicle ||
+      (isSpacecraft && hasPrintedPowerAndToughness)
+    );
     
     if (!isLegendary) {
       issues.push('Card must be legendary');
     }
-    if (!isCreature && !isPlaneswalker) {
-      issues.push('Card must be a creature or planeswalker');
+    if (!commanderEligible && !isCreature && !isPlaneswalker && !isVehicle && !isSpacecraft) {
+      issues.push('Card must be a creature or planeswalker, a Vehicle, or a Spacecraft with printed power and toughness');
+    }
+    if (!commanderEligible && isSpacecraft && !hasPrintedPowerAndToughness) {
+      issues.push('A Spacecraft commander must have one or more printed power/toughness boxes');
     }
 
     // Check format legality
