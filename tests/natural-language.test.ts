@@ -51,6 +51,47 @@ describe('Natural Language Query Builder', () => {
       expect(result.formats[0].name).toBe('modern');
       expect(result.archetypes[0].name).toBe('control');
     });
+
+    it('preserves comparative mana, power, and toughness constraints', () => {
+      const result = parser.parse('creatures with power 3 or greater, toughness less than 4, and mana cost at most 5');
+
+      expect(result.powerToughness).toEqual(expect.arrayContaining([
+        expect.objectContaining({ stat: 'power', min: 3 }),
+        expect.objectContaining({ stat: 'toughness', max: 4 }),
+      ]));
+      expect(result.manaCost).toEqual([
+        expect.objectContaining({ max: 5 }),
+      ]);
+    });
+
+    it('distinguishes strict stat comparisons from inclusive ones and leaves monetary costs to price parsing', () => {
+      const strict = parser.parse('creatures with power greater than 3 and toughness less than 4');
+      const priced = parser.parse('cards that cost less than 5 dollars');
+      const combined = parser.parse('creatures with mana value at most 4 that cost less than 5 dollars');
+
+      expect(strict.powerToughness).toEqual(expect.arrayContaining([
+        expect.objectContaining({ stat: 'power', min: 3, comparison: '>' }),
+        expect.objectContaining({ stat: 'toughness', max: 4, comparison: '<' }),
+      ]));
+      expect(priced.manaCost).toEqual([]);
+      expect(priced.priceConstraints).toEqual([
+        expect.objectContaining({ max: 5, currency: 'usd' }),
+      ]);
+      expect(combined.manaCost).toEqual([
+        expect.objectContaining({ max: 4, comparison: '<=' }),
+      ]);
+      expect(combined.priceConstraints).toEqual([
+        expect.objectContaining({ max: 5, currency: 'usd' }),
+      ]);
+    });
+
+    it('does not accept partial numeric tokens as mana values', () => {
+      expect(parser.parse('creatures with cmc3.').manaCost).toEqual([expect.objectContaining({ exact: 3 })]);
+      expect(parser.parse('creatures with power at least 4.').powerToughness)
+        .toEqual([expect.objectContaining({ stat: 'power', min: 4 })]);
+      expect(parser.parse('mana value 4.5').manaCost).toEqual([]);
+      expect(parser.parse('mana value 4th').manaCost).toEqual([]);
+    });
   });
 
   describe('ColorPatternEngine', () => {

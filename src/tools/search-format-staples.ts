@@ -178,7 +178,7 @@ export class SearchFormatStaplesTool {
       const responseText = [
         `**Heuristic candidate search:** ${this.describeTierHeuristic(params.tier)}; this is not tournament metagame data.`,
         '',
-        formatSearchResultsAsText(results),
+        formatSearchResultsAsText(results, 1, params.limit, { allowPageNavigation: false }),
       ].join('\n');
 
       return {

@@ -327,7 +327,7 @@ export class ConceptExtractor {
         mappings.push({
           operator: 'cmc',
           value: manaCost.min.toString(),
-          comparison: '>=',
+          comparison: manaCost.comparison === '>' ? '>' : '>=',
           confidence: manaCost.confidence,
           priority: 7
         });
@@ -337,7 +337,7 @@ export class ConceptExtractor {
         mappings.push({
           operator: 'cmc',
           value: manaCost.max.toString(),
-          comparison: '<=',
+          comparison: manaCost.comparison === '<' ? '<' : '<=',
           confidence: manaCost.confidence,
           priority: 7
         });
@@ -370,7 +370,7 @@ export class ConceptExtractor {
         mappings.push({
           operator,
           value: stat.min.toString(),
-          comparison: '>=',
+          comparison: stat.comparison === '>' ? '>' : '>=',
           confidence: stat.confidence,
           priority: 6
         });
@@ -380,7 +380,7 @@ export class ConceptExtractor {
         mappings.push({
           operator,
           value: stat.max.toString(),
-          comparison: '<=',
+          comparison: stat.comparison === '<' ? '<' : '<=',
           confidence: stat.confidence,
           priority: 6
         });

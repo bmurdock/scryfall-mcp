@@ -20,10 +20,10 @@ The project currently supports:
 - `query_rules`: Search the local comprehensive rules file with context.
 - `build_scryfall_query`: Convert natural language into an explainable Scryfall query.
 - `search_format_staples`: Search format-legal candidates using disclosed price and ordering heuristics, not tournament metagame data.
-- `search_alternatives`: Find candidates using disclosed price, type, and mana-value heuristics; results are not verified functional replacements or upgrades.
+- `search_alternatives`: Find candidates using price, type, and mana-value heuristics. Cheaper candidates cost at most 80% of the target price. Upgrade candidates cost at least 120%. Caller-supplied price bounds can narrow either search. Both comparisons require a target USD price. Verify that a candidate fills the intended role before treating it as a functional replacement.
 - `find_synergistic_cards`: Find synergy pieces for a card, theme, or archetype. A card with a colorless identity defaults to colorless candidates.
 - `batch_card_analysis`: Analyze multiple cards for legality, prices, synergy, or composition. Legality suggestions account for restricted-card copy limits. Price categories use the selected currency.
-- `validate_brawl_commander`: Check Brawl and Standard Brawl commander eligibility, format legality, and Arena availability. Eligible types include legendary Vehicles and legendary Spacecraft with a power/toughness box.
+- `validate_brawl_commander`: Check Brawl and Standard Brawl commander eligibility, format legality, and Arena availability. Arena availability is checked across printings of the same Oracle card. Eligible types include legendary Vehicles and legendary Spacecraft with a power/toughness box.
 - `analyze_deck_composition`: Evaluate deck lists for curve, colors, and structural issues.
 - `suggest_mana_base`: Recommend land counts and fixing packages from color requirements.
 - `show_card_search`: Render a ChatGPT Apps widget for visual Scryfall card search results.
@@ -73,7 +73,7 @@ npm run smoke:http
 ```
 
 The smoke test checks `/health`, performs MCP `initialize`, sends `notifications/initialized`, and verifies `tools/list`.
-It also makes representative `validate_brawl_commander` and `search_cards` tool calls so the local HTTP endpoint is checked beyond discovery.
+It also calls `validate_brawl_commander` and `search_cards`, then closes its MCP session, including when a check fails.
 
 HTTP requests retain a default 1 MiB body limit (`HTTP_MAX_BODY_BYTES`). Before SDK
 or tool validation, the HTTP entrypoint also rejects request JSON containing more
@@ -192,20 +192,20 @@ See [.env.example](./.env.example) for the canonical values. The main variables 
 
 Operational notes:
 
-- `query_rules` accepts up to 2,000 characters and 32 distinct words. Results and empty searches include the effective date of the bundled rules. Flexible matching accepts literal terms such as `+1/+1` and `{T}` and requires every term. Scans yield periodically to support cancellation.
-- Search price bounds apply to the complete query, including all `OR` branches. Search inputs support mana-symbol braces, split-card separators, Unicode names, and the Scryfall self-reference operator (`o:~`). Tabs and line breaks can separate query terms.
-- Natural-language numeric price constraints require monetary context, such as `$`, `tix`, or `price`; power and mana comparisons are not treated as prices. Query testing treats Scryfall's no-match HTTP 404 as an empty result eligible for broadening while retaining an explicit `price_budget` cap.
+- `query_rules` accepts up to 2,000 characters and 32 distinct words. Results and empty searches include the effective date of the bundled rules. Flexible matching accepts literal terms such as `+1/+1` and `{T}` and requires every term. Numeric section filters search the numbered rules body. Unscoped matches identify the contents, glossary, or credits when applicable. Scans yield periodically to support cancellation.
+- Search price bounds apply to the complete query, including all `OR` branches. Search inputs support mana-symbol braces, split-card separators, Unicode names, and the Scryfall self-reference operator (`o:~`). Tabs and line breaks can separate query terms. A first-page Scryfall search returning `404/not_found` produces a successful empty list for search consumers.
+- Natural-language numeric price constraints require monetary context, such as `$`, `tix`, or `price`; power and mana comparisons are not treated as prices. For example, “power 3 or greater” yields `pow>=3`. Alternative queries preserve the requested format. Query testing retains any explicit `price_budget` cap and reports an adjustment only when the query changes.
 - Natural-language queries preserve `€` price constraints and distinguish whole color words, negated colors, exact colors, and multicolor requests. Price explanations retain USD, EUR, or TIX units. A range such as “between $20 and $5” covers $5 through $20.
 - Deck composition includes the Arena Deck and Commander sections and skips Sideboard and Companion. Each card contributes to every applicable type in the breakdown. Curve advice uses the nonland average mana value. Displayed curves include lands, and batch analysis groups all mana values of seven or more into one `7+` bucket.
 - Scryfall API calls are globally serialized by the shared rate limiter. Batch tools may schedule multiple local lookups, but upstream Scryfall request completion remains one-at-a-time by design.
 - The minimum interval between request starts is 100 ms for general API endpoints and 500 ms for `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`. Set `RATE_LIMIT_MS` higher to slow requests further.
 - HTTP 429 responses are not retried automatically. The server records Scryfall's throttle window and delays the next request start so callers can decide whether to retry.
 - Throttle windows accept both seconds and HTTP-date `Retry-After` values, including when a 429 response has a non-JSON body.
-- `CACHE_MAX_MEMORY_MB` controls whether large in-memory snapshots, including `card-database://bulk`, can be retained. Bulk resource rebuilds stream to a temp file first; oversized snapshots remain on disk for warm reads instead of being retained in the cache. Each MCP resource response still materializes the complete serialized bulk payload required by the resource protocol, so callers should allow memory proportional to that response size.
+- `CACHE_MAX_MEMORY_MB` controls whether large in-memory snapshots, including `card-database://bulk`, can be retained. Bulk resource rebuilds stream to a temp file first; oversized snapshots remain on disk for warm reads instead of being retained in the cache. If a scheduled refresh fails, reads can serve the previous snapshot and retry after five minutes. Each MCP resource response still materializes the complete serialized bulk payload required by the resource protocol, so callers should allow memory proportional to that response size.
 - Set snapshots are refreshed weekly. A stale snapshot may be retained for up to four weeks, subject to cache capacity, and served when a scheduled refresh fails; failed scheduled refreshes are retried after five minutes.
 - Concurrent set-cache misses share one upstream fetch while applying each caller's filters separately. Set searches reject impossible calendar dates.
 - Card detail output includes Scryfall source links and artist attribution when available. Consumers that render Scryfall image URLs should preserve copyright, artist, and source context and should not crop, distort, recolor, watermark, or imply ownership of card images.
-- Non-English `get_card` lookups use Scryfall's localized set/collector endpoint. Name and UUID lookups first resolve a printing, then request that printing in the selected language; unavailable translations return a lookup error.
+- Non-English `get_card` lookups use Scryfall language codes, including `zhs`, `zht`, and `grc`, with its localized set/collector endpoint. Name and UUID lookups first resolve a printing, then request that printing in the selected language; unavailable translations return a lookup error.
 - `get_card_prices` uses a separate six-hour cache, independent of the 24-hour card-detail cache.
 - When requested price comparisons fail, `get_card_prices` retains the base price and identifies unavailable comparison categories. A throttled comparison stops further comparison requests and includes available retry guidance.
 - Deck-list analysis resolves card names exactly first, then falls back to fuzzy lookup for exact misses and reports any fuzzy resolutions in the response. Input is bounded to 64 KiB, 100 unique names, 10,000 total cards, and 1,000 copies per entry.

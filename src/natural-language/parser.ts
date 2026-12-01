@@ -160,62 +160,69 @@ export class NaturalLanguageParser {
    * Extract simple mana-value constraints from natural-language text.
    */
   private extractManaCost(text: string): ManaCostConcept[] {
-    const patterns = [
-      /cmc\s*(\d+)/i,
-      /mana cost\s*(\d+)/i,
-      /costs?\s*(\d+)/i
-    ];
-    
-    const constraints: ManaCostConcept[] = [];
-    for (const pattern of patterns) {
-      const match = text.match(pattern);
-      if (match) {
-        constraints.push({
-          exact: parseInt(match[1]),
-          confidence: 0.80
-        });
-      }
-    }
-    
-    return constraints;
+    const withoutMonetaryCosts = text.replace(
+      /\bcosts?\b\s+(?:(?:at least|at most|no less than|no more than|greater than|less than|more than|under|over|above|below)\s+)?[$€]?\d+(?:\.\d+)?\s*(?:usd|dollars?|eur|euros?|tix|tickets?)\b/gi,
+      ' '
+    );
+
+    const constraint = this.extractNumericConstraint(
+      withoutMonetaryCosts,
+      '(?:cmc|mana cost|mana value|costs?)'
+    );
+    return constraint ? [{ ...constraint, confidence: 0.80 }] : [];
   }
   
   /**
    * Extract simple power/toughness constraints from natural-language text.
    */
   private extractPowerToughness(text: string): StatConcept[] {
-    const patterns = [
-      /power\s*(\d+)/i,
-      /toughness\s*(\d+)/i,
-      /(\d+)\/(\d+)/
-    ];
-    
     const constraints: StatConcept[] = [];
-    for (const pattern of patterns) {
-      const match = text.match(pattern);
-      if (match) {
-        if (pattern.source.includes('power')) {
-          constraints.push({
-            stat: 'power' as const,
-            exact: parseInt(match[1]),
-            confidence: 0.85
-          });
-        } else if (pattern.source.includes('toughness')) {
-          constraints.push({
-            stat: 'toughness' as const,
-            exact: parseInt(match[1]),
-            confidence: 0.85
-          });
-        } else {
-          constraints.push(
-            { stat: 'power', exact: parseInt(match[1], 10), confidence: 0.85 },
-            { stat: 'toughness', exact: parseInt(match[2], 10), confidence: 0.85 }
-          );
-        }
+    for (const stat of ['power', 'toughness'] as const) {
+      const constraint = this.extractNumericConstraint(text, stat);
+      if (constraint) {
+        constraints.push({ stat, ...constraint, confidence: 0.85 });
       }
     }
-    
+
+    const pair = text.match(/(\d+)\/(\d+)/);
+    if (pair) {
+      constraints.push(
+        { stat: 'power', exact: parseInt(pair[1], 10), confidence: 0.85 },
+        { stat: 'toughness', exact: parseInt(pair[2], 10), confidence: 0.85 }
+      );
+    }
+
     return constraints;
+  }
+
+  private extractNumericConstraint(
+    text: string,
+    label: string
+  ): Pick<ManaCostConcept, 'min' | 'max' | 'exact' | 'comparison'> | undefined {
+    const subject = `\\b(?:${label})(?=\\s|\\d)(?:\\s+(?:is|of))?`;
+    const number = '(\\d+)(?![\\p{L}\\p{N}]|\\.\\d)';
+    const comparisons: Array<{
+      pattern: RegExp;
+      field: 'min' | 'max';
+      comparison: '>' | '<' | '>=' | '<=';
+    }> = [
+      { pattern: new RegExp(`${subject}\\s*(?:at least|no less than)\\s*${number}`, 'iu'), field: 'min', comparison: '>=' },
+      { pattern: new RegExp(`${subject}\\s*(?:greater than|more than|over|above)\\s*${number}`, 'iu'), field: 'min', comparison: '>' },
+      { pattern: new RegExp(`${subject}\\s*(?:at most|no more than)\\s*${number}`, 'iu'), field: 'max', comparison: '<=' },
+      { pattern: new RegExp(`${subject}\\s*(?:less than|under|below)\\s*${number}`, 'iu'), field: 'max', comparison: '<' },
+      { pattern: new RegExp(`${subject}\\s*${number}\\s*(?:or greater|or more|and up)`, 'iu'), field: 'min', comparison: '>=' },
+      { pattern: new RegExp(`${subject}\\s*${number}\\s*(?:or less|or fewer|and under)`, 'iu'), field: 'max', comparison: '<=' },
+    ];
+
+    for (const { pattern, field, comparison } of comparisons) {
+      const match = text.match(pattern);
+      if (match) {
+        return { [field]: parseInt(match[1], 10), comparison };
+      }
+    }
+
+    const exact = text.match(new RegExp(`${subject}\\s*${number}`, 'iu'));
+    return exact ? { exact: parseInt(exact[1], 10), comparison: '=' } : undefined;
   }
   
   /**

@@ -2,7 +2,6 @@ import { ScryfallClient } from '../../services/scryfall-client.js';
 import { mcpLogger } from '../../services/logger.js';
 import { BuildOptions, QueryOptimization, QueryTestSummary } from '../types.js';
 import { formatQueryToken } from './query-assembly.js';
-import { ScryfallAPIError } from '../../types/mcp-types.js';
 
 export interface TestedQuery {
   query: string;
@@ -110,11 +109,13 @@ export async function testAndAdjustQuery(
       }
     } else if (totalCards > (options.max_results || 20) * 10) {
       adjustedQuery = narrowQuery(query);
-      optimizations.push({
-        type: 'narrowing',
-        reason: `Original query returned ${totalCards} results`,
-        change: `${query} → ${adjustedQuery}`
-      });
+      if (adjustedQuery !== query) {
+        optimizations.push({
+          type: 'narrowing',
+          reason: `Original query returned ${totalCards} results`,
+          change: `${query} → ${adjustedQuery}`
+        });
+      }
     }
 
     if (adjustedQuery !== query) {
@@ -140,16 +141,8 @@ export async function testAndAdjustQuery(
 }
 
 async function testQuery(client: ScryfallClient, query: string): Promise<QueryTestSummary> {
-  try {
-    const result = await client.searchCards({ query, limit: 1 });
-    return { total_cards: result.total_cards ?? 0, has_more: result.has_more ?? false };
-  } catch (error) {
-    // Scryfall represents a valid search with no matches as HTTP 404.
-    if (error instanceof ScryfallAPIError && error.status === 404 && error.apiCode === 'not_found') {
-      return { total_cards: 0, has_more: false };
-    }
-    throw error;
-  }
+  const result = await client.searchCards({ query, limit: 1 });
+  return { total_cards: result.total_cards ?? 0, has_more: result.has_more ?? false };
 }
 
 function broadenQuery(query: string, priceBudget?: BuildOptions['price_budget']): string {

@@ -98,7 +98,11 @@ export class ScryfallClient {
   /**
    * Makes a rate-limited HTTP request to Scryfall API with structured logging
    */
-  private async makeRequest<T = unknown>(url: string, requestId?: string): Promise<T> {
+  private async makeRequest<T = unknown>(
+    url: string,
+    requestId?: string,
+    notFoundResult?: T
+  ): Promise<T> {
     const signal = currentRequestSignal();
     signal?.throwIfAborted();
     const reqId = requestId || generateRequestId();
@@ -115,14 +119,20 @@ export class ScryfallClient {
       try {
         const { response, data } = await this.fetchJsonResponse<T>(url);
 
+        let result = data;
         if (response.status >= 400) {
-          throw await this.buildHttpError(response, data, url, reqId);
+          const code = data && typeof data === "object" && "code" in data ? data.code : undefined;
+          if (response.status === 404 && code === "not_found" && notFoundResult !== undefined) {
+            result = notFoundResult;
+          } else {
+            throw await this.buildHttpError(response, data, url, reqId);
+          }
         }
 
         this.rateLimiter.recordSuccess();
         this.logRequestCompletion(url, reqId, response.status, startTime);
 
-        return data;
+        return result;
       } catch (error) {
         signal?.throwIfAborted();
         if (error instanceof ScryfallAPIError || error instanceof RateLimitError) {
@@ -503,7 +513,11 @@ export class ScryfallClient {
       url.searchParams.set("dir", params.direction);
     }
 
-    return this.makeRequest<ScryfallSearchResponse>(url.toString(), requestId);
+    // A first-page search miss is a valid list. Later pages can be unavailable.
+    const emptyPage: ScryfallSearchResponse | undefined = apiPage === 1
+      ? { object: "list", data: [], total_cards: 0, has_more: false }
+      : undefined;
+    return this.makeRequest<ScryfallSearchResponse>(url.toString(), requestId, emptyPage);
   }
 
   /**

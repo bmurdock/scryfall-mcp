@@ -105,13 +105,11 @@ export class GetCardPricesTool {
         }
       } catch (error) {
         currentRequestSignal()?.throwIfAborted();
-        if (!(error instanceof ScryfallAPIError && error.status === 404)) {
-          alternatives += unavailableComparison('Lower', error);
-          // Preserve the base price promptly instead of waiting through the
-          // shared throttle window for the second comparison category.
-          if (error instanceof RateLimitError) {
-            return alternatives + unavailableComparison('Higher', error);
-          }
+        alternatives += unavailableComparison('Lower', error);
+        // Preserve the base price promptly instead of waiting through the
+        // shared throttle window for the second comparison category.
+        if (error instanceof RateLimitError) {
+          return alternatives + unavailableComparison('Higher', error);
         }
       }
 
@@ -136,9 +134,7 @@ export class GetCardPricesTool {
         }
       } catch (error) {
         currentRequestSignal()?.throwIfAborted();
-        if (!(error instanceof ScryfallAPIError && error.status === 404)) {
-          alternatives += unavailableComparison('Higher', error);
-        }
+        alternatives += unavailableComparison('Higher', error);
       }
 
       return alternatives;

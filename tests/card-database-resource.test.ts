@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CardDatabaseResource } from "../src/resources/card-database.js";
 import { CacheService } from "../src/services/cache-service.js";
+import { withRequestSignal } from "../src/services/request-context.js";
 import { BulkDataInfo, ScryfallCard } from "../src/types/scryfall-api.js";
 
 function createMockCard(overrides: Partial<ScryfallCard> = {}): ScryfallCard {
@@ -135,6 +136,7 @@ describe("CardDatabaseResource", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await resource.destroy();
     cache.destroy();
   });
@@ -177,7 +179,7 @@ describe("CardDatabaseResource", () => {
     streamBulkData.mockImplementationOnce(async function* () {
       yield* mockCards;
     });
-    (resource as unknown as { lastUpdateCheck: number }).lastUpdateCheck = 0;
+    (resource as unknown as { nextUpdateCheckAt: number }).nextUpdateCheckAt = 0;
 
     const refreshed = await resource.getData();
 
@@ -193,9 +195,79 @@ describe("CardDatabaseResource", () => {
     streamBulkData.mockImplementationOnce(async function* () {
       throw new Error("download failed");
     });
-    (resource as unknown as { lastUpdateCheck: number }).lastUpdateCheck = 0;
+    (resource as unknown as { nextUpdateCheckAt: number }).nextUpdateCheckAt = 0;
 
     await expect(resource.getData()).resolves.toEqual(originalPayload);
+    expect(streamBulkData).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a failed disk-backed refresh after five minutes instead of waiting a day", async () => {
+    vi.useFakeTimers();
+    expectLog("warn", "Serving stale disk bulk snapshot after refresh failure", { operation: "bulk_snapshot_refresh" });
+    expectLog("warn", "Bulk snapshot exceeds in-memory cache limit", { operation: "bulk_snapshot_cache" });
+    expectLog("warn", "Bulk snapshot exceeds in-memory cache limit", { operation: "bulk_snapshot_cache" });
+    cache.destroy();
+    cache = new CacheService(60_000, 100, 0.001);
+    resource = new CardDatabaseResource(
+      { getBulkDataInfo, streamBulkData } as never,
+      cache
+    );
+
+    const original = await resource.getData();
+    const refreshedBulkInfo = createBulkInfo("2026-04-20T00:00:00Z");
+    getBulkDataInfo.mockResolvedValue([refreshedBulkInfo]);
+    streamBulkData.mockImplementationOnce(async function* () {
+      throw new Error("download failed");
+    });
+
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1);
+    await expect(resource.getData()).resolves.toEqual(original);
+    expect(getBulkDataInfo).toHaveBeenCalledTimes(2);
+    expect(streamBulkData).toHaveBeenCalledTimes(2);
+    expect((resource.getMetadata() as { next_update_check: string }).next_update_check)
+      .toBe(new Date(Date.now() + 5 * 60 * 1000).toISOString());
+
+    await vi.advanceTimersByTimeAsync(4 * 60 * 1000);
+    await expect(resource.getData()).resolves.toEqual(original);
+    expect(getBulkDataInfo).toHaveBeenCalledTimes(2);
+    expect(streamBulkData).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    const refreshed = await resource.getData();
+    expect(JSON.parse(refreshed).updated_at).toBe(refreshedBulkInfo.updated_at);
+    expect(getBulkDataInfo).toHaveBeenCalledTimes(3);
+    expect(streamBulkData).toHaveBeenCalledTimes(3);
+  });
+
+  it("rechecks metadata after cancellation following a newer disk snapshot check", async () => {
+    vi.useFakeTimers();
+    expectLog("warn", "Bulk snapshot exceeds in-memory cache limit", { operation: "bulk_snapshot_cache" });
+    expectLog("warn", "Bulk snapshot exceeds in-memory cache limit", { operation: "bulk_snapshot_cache" });
+    cache.destroy();
+    cache = new CacheService(60_000, 100, 0.001);
+    resource = new CardDatabaseResource(
+      { getBulkDataInfo, streamBulkData } as never,
+      cache
+    );
+
+    await resource.getData();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1);
+    const controller = new AbortController();
+    const refreshedBulkInfo = createBulkInfo("2026-04-20T00:00:00Z");
+    getBulkDataInfo.mockImplementationOnce(async () => {
+      controller.abort();
+      return [refreshedBulkInfo];
+    });
+
+    await expect(withRequestSignal(controller.signal, () => resource.getData()))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(getBulkDataInfo).toHaveBeenCalledTimes(2);
+    expect(streamBulkData).toHaveBeenCalledTimes(1);
+
+    getBulkDataInfo.mockResolvedValue([refreshedBulkInfo]);
+    const refreshed = await resource.getData();
+    expect(JSON.parse(refreshed).updated_at).toBe(refreshedBulkInfo.updated_at);
+    expect(getBulkDataInfo).toHaveBeenCalledTimes(3);
     expect(streamBulkData).toHaveBeenCalledTimes(2);
   });
 

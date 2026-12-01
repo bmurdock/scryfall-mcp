@@ -115,6 +115,17 @@ function createDoubleFacedCard(): ScryfallCard {
 }
 
 describe("GetCardTool face handling", () => {
+  it.each(['it', 'zhs', 'zht', 'grc', 'qya', 'dw', 'tlh'])("accepts supported Scryfall language code %s in both validation and discovery", async lang => {
+    const getCard = vi.fn().mockResolvedValue(createDoubleFacedCard());
+    const tool = new GetCardTool({ getCard } as never);
+
+    const result = await tool.execute({ identifier: 'Front Name', lang });
+
+    expect(result.isError).toBeUndefined();
+    expect(getCard).toHaveBeenCalledWith(expect.objectContaining({ lang }));
+    expect(tool.inputSchema.properties.lang.enum).toContain(lang);
+  });
+
   it("accepts four-character set codes advertised by the tool schema", async () => {
     const getCard = vi.fn().mockResolvedValue(createDoubleFacedCard());
     const tool = new GetCardTool({ getCard } as never);

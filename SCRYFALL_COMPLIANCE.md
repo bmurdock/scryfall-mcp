@@ -35,7 +35,7 @@ Important implementation notes:
 
 - bulk card data is discovered through the bulk endpoint, streamed from the direct download URI, and cached as a serialized snapshot
 - set filtering is derived from one canonical cached `/sets` dataset
-- when a scheduled set refresh fails, the server serves an available stale snapshot and retries the refresh after 5 minutes
+- when a scheduled set or bulk refresh fails, reads can serve an available stale snapshot and retry after 5 minutes
 - in-process cache retention is bounded; a complete bulk MCP resource response still occupies memory while it is returned
 - oversized bulk snapshots are streamed through disk and retained on disk for warm reads when the serialized payload is too large for the configured in-memory cache
 

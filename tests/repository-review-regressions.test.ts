@@ -181,9 +181,9 @@ describe('F04: distinguish missing comparisons from empty searches', () => {
     expect(result.content[0].text).toContain(both ? 'Lower-priced comparisons unavailable' : 'Lower Priced: USD 2.00');
   });
 
-  it('treats a no-match 404 as an empty category, not a failed lookup', async () => {
+  it('treats an empty search as an empty comparison category', async () => {
     const tool = new GetCardPricesTool({ getCard: async () => pricedCard,
-      searchCards: async () => { throw new ScryfallAPIError('No cards', 404); } } as never);
+      searchCards: async () => ({ data: [], has_more: false, total_cards: 0 }) } as never);
     const result = await tool.execute({ card_identifier: 'Test Creature', include_alternatives: true });
     expect(result.content[0].text).not.toContain('unavailable');
   });

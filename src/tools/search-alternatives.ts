@@ -171,9 +171,23 @@ export class SearchAlternativesTool {
         throw error;
       }
 
+      const targetPrice = Number.parseFloat(targetCard.prices?.usd ?? '');
+      if (
+        (params.direction === 'cheaper' || params.direction === 'upgrade') &&
+        !Number.isFinite(targetPrice)
+      ) {
+        return {
+          content: [{
+            type: 'text',
+            text: `Target card needs a USD price before ${params.direction} alternatives can be compared.`
+          }],
+          isError: true
+        };
+      }
+
       // Build search query for alternatives
       const query = excludeLogicalCardFromQuery(
-        this.buildAlternativesQuery(targetCard, params),
+        this.buildAlternativesQuery(targetCard, params, targetPrice),
         targetCard
       );
 
@@ -203,7 +217,7 @@ export class SearchAlternativesTool {
         }
         responseText += '. Try adjusting your search criteria.';
       } else {
-        responseText += formatSearchResultsAsText(filteredResults);
+        responseText += formatSearchResultsAsText(filteredResults, 1, params.limit, { allowPageNavigation: false });
       }
 
       return {
@@ -251,7 +265,7 @@ export class SearchAlternativesTool {
     max_price?: number;
     min_price?: number;
     preserve_function: boolean;
-  }): string {
+  }, targetPrice: number): string {
     let query = '';
 
     // Add format constraint
@@ -274,23 +288,27 @@ export class SearchAlternativesTool {
       }
     }
 
-    // Add price constraints based on direction
-    const targetPrice = parseFloat(targetCard.prices.usd || '0');
-    
-    if (params.direction === 'cheaper' && targetPrice > 0) {
-      const maxPrice = params.max_price || targetPrice * 0.8; // 20% cheaper by default
-      query += `usd<=${maxPrice} `;
-    } else if (params.direction === 'upgrade' && targetPrice > 0) {
-      const minPrice = params.min_price || targetPrice * 1.2; // 20% more expensive by default
-      query += `usd>=${minPrice} `;
+    // Compare in cents so rounding cannot exclude a card exactly at the threshold.
+    const targetCents = Math.round(targetPrice * 100);
+    let maxPrice = params.max_price;
+    let minPrice = params.min_price;
+
+    if (params.direction === 'cheaper') {
+      // An explicit cap may narrow the search, but must not make a higher-priced
+      // card qualify as a cheaper alternative.
+      query += `usd<${targetPrice} `;
+      maxPrice = Math.min(maxPrice ?? Infinity, Math.floor(targetCents * 80 / 100) / 100);
+    } else if (params.direction === 'upgrade') {
+      // Keep the direction meaningful even when callers supply an additional floor.
+      query += `usd>${targetPrice} `;
+      minPrice = Math.max(minPrice ?? 0, Math.ceil(targetCents * 120 / 100) / 100);
     }
 
-    // Add explicit price constraints
-    if (params.max_price !== undefined) {
-      query += `usd<=${params.max_price} `;
+    if (maxPrice !== undefined) {
+      query += `usd<=${maxPrice} `;
     }
-    if (params.min_price !== undefined) {
-      query += `usd>=${params.min_price} `;
+    if (minPrice !== undefined) {
+      query += `usd>=${minPrice} `;
     }
 
     return query.trim();

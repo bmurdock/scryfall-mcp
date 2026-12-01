@@ -5,6 +5,7 @@ import {
   ParsedQuery,
 } from '../types.js';
 import { applyOptimization } from './query-optimization.js';
+import { applyFormat } from './query-assembly.js';
 import { formatPriceAmount } from '../../utils/formatters.js';
 
 export function generateExplanation(mappings: ConceptMapping[], options: BuildOptions): string {
@@ -90,11 +91,13 @@ export function generateAlternatives(
   buildBaseQuery: (mappings: ConceptMapping[]) => string
 ): AlternativeQuery[] {
   const alternatives: AlternativeQuery[] = [];
+  const baseQuery = applyFormat(buildBaseQuery(mappings), options.format);
+  const hasFormatConstraint = options.format !== undefined || mappings.some(mapping => mapping.operator === 'f');
 
-  if (!options.format) {
+  if (!hasFormatConstraint) {
     const popularFormats = ['standard', 'modern', 'commander', 'legacy'];
     for (const format of popularFormats) {
-      const altQuery = buildBaseQuery(mappings) + ` f:${format}`;
+      const altQuery = baseQuery + ` f:${format}`;
       alternatives.push({
         query: altQuery,
         description: `Same search restricted to ${format} format`,
@@ -107,7 +110,7 @@ export function generateAlternatives(
   const strategies = ['precision', 'recall', 'discovery', 'budget'];
   for (const strategy of strategies) {
     if (strategy !== options.optimize_for) {
-      const altQuery = applyOptimization(buildBaseQuery(mappings), strategy);
+      const altQuery = applyOptimization(baseQuery, strategy);
       alternatives.push({
         query: altQuery,
         description: `Optimized for ${strategy}`,

@@ -118,14 +118,16 @@ function formatLegalities(legalities: Legalities): Record<string, string> {
 export function formatSearchResultsAsText(
   searchResponse: ScryfallSearchResponse,
   currentPage = 1,
-  pageSize = 20
+  pageSize = 20,
+  options: { allowPageNavigation?: boolean } = {}
 ): string {
   const { total_cards, has_more, data: cards, warnings } = searchResponse;
+  const allowPageNavigation = options.allowPageNavigation ?? true;
   const displayed = Array.isArray(cards) ? cards.slice(0, Math.max(0, pageSize)) : [];
   
   let result = `Found ${total_cards ?? cards.length} card${(total_cards ?? cards.length) !== 1 ? 's' : ''}`;
   
-  if (has_more && total_cards) {
+  if (allowPageNavigation && has_more && total_cards) {
     const totalPages = Math.ceil(total_cards / pageSize);
     result += ` (Page ${currentPage} of ${totalPages})`;
   }
@@ -147,9 +149,12 @@ export function formatSearchResultsAsText(
     result += '\n';
   });
   
-  if (has_more || (total_cards && total_cards > currentPage * pageSize)) {
+  if (allowPageNavigation && (has_more || (total_cards && total_cards > currentPage * pageSize))) {
     const remainingCount = total_cards ? Math.max(0, total_cards - currentPage * pageSize) : 'many';
     result += `\n... and ${remainingCount} more cards. Use page parameter to see more results.`;
+  } else if (!allowPageNavigation && (has_more || (total_cards && total_cards > displayed.length))) {
+    const totalLabel = total_cards ? ` of ${total_cards}` : '';
+    result += `\nShowing ${displayed.length}${totalLabel} matching cards (limited to the requested result count).`;
   }
   
   return result;

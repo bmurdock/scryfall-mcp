@@ -180,7 +180,11 @@ export class QueryRulesTool {
       matches = line => patterns.every(pattern => pattern.test(line));
     }
 
-    // Track current section for context
+    // Track the document region separately from numbered rules. The contents
+    // repeats chapter and section headings, while glossary definitions can
+    // contain numbered lists that are not rules sections.
+    let currentRegion: 'Introduction' | 'Contents' | 'Rules' | 'Glossary' | 'Credits' = 'Introduction';
+    let gameConceptsHeadingCount = 0;
     let currentChapter = '';
     let currentRuleSection = '';
 
@@ -190,21 +194,37 @@ export class QueryRulesTool {
         currentRequestSignal()?.throwIfAborted();
       }
       const line = this.rulesLines[i];
-      
-      // Update current section if we hit a section header
-      const sectionMatch = line.match(/^(\d+)\.\s/);
-      if (sectionMatch) {
-        const numericSection = sectionMatch[1];
-        if (!numericSection.includes('.') && numericSection.length < 3) {
-          currentChapter = numericSection;
+
+      if (line === 'Contents') {
+        currentRegion = 'Contents';
+      } else if (currentRegion === 'Contents' && line === '1. Game Concepts') {
+        gameConceptsHeadingCount++;
+        if (gameConceptsHeadingCount === 2) {
+          currentRegion = 'Rules';
         }
-        currentRuleSection = numericSection;
+      } else if (currentRegion === 'Rules' && line === 'Glossary') {
+        currentRegion = 'Glossary';
+      } else if (currentRegion === 'Glossary' && line === 'Credits') {
+        currentRegion = 'Credits';
+      }
+
+      if (currentRegion === 'Rules') {
+        const chapterMatch = line.match(/^(\d{1,2})\.\s/);
+        const ruleSectionMatch = line.match(/^(\d{3})\.\s/);
+        if (chapterMatch) {
+          currentChapter = chapterMatch[1];
+          currentRuleSection = '';
+        } else if (ruleSectionMatch) {
+          currentRuleSection = ruleSectionMatch[1];
+        }
       }
 
       // Skip if section filter is specified and doesn't match
       const sectionMatches = params.section && (
-        params.section === currentChapter ||
-        params.section === currentRuleSection.split('.')[0]
+        currentRegion === 'Rules' && (
+          params.section === currentChapter ||
+          params.section === currentRuleSection
+        )
       );
       if (params.section && !sectionMatches) {
         continue;
@@ -236,7 +256,7 @@ export class QueryRulesTool {
           lineNumber: i + 1,
           line: line,
           context: context,
-          section: currentRuleSection || currentChapter || 'Unknown'
+          section: currentRegion === 'Rules' ? currentRuleSection || currentChapter : currentRegion
         });
       }
     }

@@ -51,7 +51,9 @@ export class CardDatabaseResource {
   readonly mimeType = 'application/json';
 
   private lastUpdateCheck = 0;
+  private nextUpdateCheckAt = 0;
   private readonly updateCheckInterval = 24 * 60 * 60 * 1000; // 24 hours
+  private readonly refreshFailureRetryInterval = 5 * 60 * 1000; // 5 minutes
   private rebuildInFlight?: Promise<string>;
   private rebuildSignal?: AbortSignal;
   private readonly lifecycle = new AbortController();
@@ -106,6 +108,9 @@ export class CardDatabaseResource {
         return await this.rebuildSerializedSnapshotOnce(bulkInfo);
       } catch (error) {
         currentRequestSignal()?.throwIfAborted();
+        // Keep serving the last complete snapshot, but do not suppress a
+        // failed refresh for the full metadata-check interval.
+        this.nextUpdateCheckAt = Date.now() + this.refreshFailureRetryInterval;
         if (cachedPayload) {
           mcpLogger.warn(
             { operation: 'bulk_snapshot_refresh', error },
@@ -126,7 +131,15 @@ export class CardDatabaseResource {
         throw error;
       }
     } catch (error) {
-      currentRequestSignal()?.throwIfAborted();
+      const signal = currentRequestSignal();
+      if (signal?.aborted) {
+        // Metadata may already have identified a newer revision. Do not let a
+        // cancelled reader make the stale disk snapshot appear current until
+        // the normal daily check.
+        this.lastUpdateCheck = 0;
+        this.nextUpdateCheckAt = 0;
+        signal.throwIfAborted();
+      }
       throw new ScryfallAPIError(
         `Failed to retrieve card database: ${error instanceof Error ? error.message : 'Unknown error'}`,
         500,
@@ -140,19 +153,25 @@ export class CardDatabaseResource {
    */
   private async getBulkInfoIfUpdateCheckDue(): Promise<BulkDataInfo | undefined> {
     const now = Date.now();
-    if (now - this.lastUpdateCheck <= this.updateCheckInterval) {
+    if (now < this.nextUpdateCheckAt) {
       return undefined;
     }
 
     this.lastUpdateCheck = now;
+    // Other warm readers can use the current snapshot while metadata is in flight.
+    this.nextUpdateCheckAt = now + this.updateCheckInterval;
 
     try {
-      return await this.getOracleCardsBulkInfo();
+      const bulkInfo = await this.getOracleCardsBulkInfo();
+      this.nextUpdateCheckAt = Date.now() + this.updateCheckInterval;
+      return bulkInfo;
     } catch (error) {
       if (currentRequestSignal()?.aborted) {
         this.lastUpdateCheck = 0;
+        this.nextUpdateCheckAt = 0;
         currentRequestSignal()!.throwIfAborted();
       }
+      this.nextUpdateCheckAt = Date.now() + this.refreshFailureRetryInterval;
       mcpLogger.warn({ operation: 'bulk_update_check', error }, 'Failed to check for bulk data updates');
       return undefined;
     }
@@ -435,7 +454,7 @@ export class CardDatabaseResource {
       cache_ttl_remaining: ttl,
       last_build: this.lastBuildDiagnostics,
       last_update_check: new Date(this.lastUpdateCheck).toISOString(),
-      next_update_check: new Date(this.lastUpdateCheck + this.updateCheckInterval).toISOString()
+      next_update_check: new Date(this.nextUpdateCheckAt).toISOString()
     };
   }
 
@@ -447,6 +466,7 @@ export class CardDatabaseResource {
     this.cache.delete(BULK_METADATA_KEY);
     await this.clearDiskSnapshot();
     this.lastUpdateCheck = 0;
+    this.nextUpdateCheckAt = 0;
     await this.getData(); // This will trigger a fresh download
   }
 

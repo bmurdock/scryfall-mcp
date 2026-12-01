@@ -175,23 +175,15 @@ export class SearchCardsTool {
         price_range: params.price_range,
       });
 
-      // Handle no results
-      if (results.total_cards === 0 || results.data.length === 0) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `No cards found matching "${params.query}". Try adjusting your search terms or check the Scryfall syntax.`,
-            },
-          ],
-        };
-      }
-
       // Format response based on requested format
       let responseText: string;
       if (params.format === "json") {
         const formattedResults = formatSearchResultsAsJson(results, params.page, params.limit);
         responseText = JSON.stringify(formattedResults, null, 2);
+      } else if (results.data.length === 0) {
+        responseText = results.total_cards
+          ? `No cards on page ${params.page}. This search has ${results.total_cards} matches.`
+          : `No cards found matching "${params.query}". Try adjusting your search terms.`;
       } else {
         responseText = formatSearchResultsAsText(results, params.page, params.limit);
       }
@@ -231,11 +223,7 @@ export class SearchCardsTool {
       if (error instanceof ScryfallAPIError) {
         let errorMessage = `Scryfall API error: ${error.message}`;
 
-        if (error.status === 404) {
-          errorMessage = `No cards found matching "${
-            (args as SearchCardsParams)?.query || "your query"
-          }". The search query may be invalid or too specific.`;
-        } else if (error.status === 422) {
+        if (error.status === 422) {
           errorMessage = `Invalid search query syntax. Please check your Scryfall search syntax and try again.`;
         } else if (error.status === 429) {
           errorMessage = "Rate limit exceeded. Please wait a moment and try again.";

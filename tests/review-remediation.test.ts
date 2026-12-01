@@ -80,7 +80,6 @@ describe('client-backed review regressions', () => {
   );
 
   it('F05: broadens an actual client 404 no-match response', async () => {
-    expectLog('error', 'Scryfall API error');
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'not_found', details: 'No matches' }), { status: 404 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ object: 'list', total_cards: 1, has_more: false, data: [{ name: 'Match' }] })));
@@ -92,15 +91,12 @@ describe('client-backed review regressions', () => {
   });
 
   it('F05: reports zero when the adjusted query also has no matches', async () => {
-    expectLog('error', 'Scryfall API error');
-    expectLog('error', 'Scryfall API error');
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ code: 'not_found' }), { status: 404 }));
     const result = await testAndAdjustQuery(client, 't:creature cmc=4', { optimize_for: 'precision' });
     expect(result.testSummary).toEqual({ total_cards: 0, has_more: false });
   });
 
   it('F05: preserves an explicit price budget when no-match broadening runs', async () => {
-    expectLog('error', 'Scryfall API error');
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'not_found' }), { status: 404 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ object: 'list', total_cards: 1, data: [{}] })));
@@ -112,7 +108,6 @@ describe('client-backed review regressions', () => {
   });
 
   it('F05: does not claim an adjustment when an empty query cannot be broadened', async () => {
-    expectLog('error', 'Scryfall API error');
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: 'not_found' }), { status: 404 }));
     const result = await testAndAdjustQuery(client, 't:creature', { optimize_for: 'recall' });
     expect(result).toEqual({ query: 't:creature', optimizations: [], testSummary: { total_cards: 0, has_more: false } });

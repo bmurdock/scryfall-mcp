@@ -70,6 +70,7 @@ export class ValidateBrawlCommanderTool {
   }
 
   async execute(args: unknown) {
+    let cardFetched = false;
     try {
       // Validate parameters
       const params = this.validateParams(args);
@@ -79,10 +80,12 @@ export class ValidateBrawlCommanderTool {
 
       // Fetch card data
       const card = await this.scryfallClient.getCard({ identifier: params.card_identifier });
+      cardFetched = true;
       const formattedCard = formatCard(card);
+      const arenaAvailable = await this.resolveArenaAvailability(card);
 
       // Validate commander eligibility
-      const validation = this.validateCommander(card, params.format);
+      const validation = this.validateCommander(card, params.format, arenaAvailable);
 
       // Format response
       let responseText = `**Brawl Commander Validation: ${formattedCard.name}**\n\n`;
@@ -137,7 +140,7 @@ export class ValidateBrawlCommanderTool {
       if (error instanceof ScryfallAPIError) {
         let errorMessage = `Scryfall API error: ${error.message}`;
         
-        if (error.status === 404) {
+        if (error.status === 404 && !cardFetched) {
           const identifier = args && typeof args === 'object' && 'card_identifier' in args
             ? args.card_identifier
             : 'unknown';
@@ -171,7 +174,28 @@ export class ValidateBrawlCommanderTool {
   /**
    * Validate if a card can be a Brawl commander
    */
-  private validateCommander(card: ScryfallCard, format: 'brawl' | 'standardbrawl'): {
+  private async resolveArenaAvailability(card: ScryfallCard): Promise<boolean> {
+    if (card.games?.includes('arena')) {
+      return true;
+    }
+
+    if (!card.oracle_id) {
+      return false;
+    }
+
+    const arenaPrintings = await this.scryfallClient.searchCards({
+      query: `oracleid:${card.oracle_id} game:arena`,
+      limit: 1,
+      unique: 'cards',
+    });
+    return arenaPrintings.data.length > 0;
+  }
+
+  private validateCommander(
+    card: ScryfallCard,
+    format: 'brawl' | 'standardbrawl',
+    arenaAvailable: boolean,
+  ): {
     isValid: boolean;
     commanderEligible: boolean;
     formatLegal: boolean;
@@ -181,7 +205,6 @@ export class ValidateBrawlCommanderTool {
     const issues: string[] = [];
     let commanderEligible = false;
     let formatLegal = false;
-    let arenaAvailable = false;
 
     // Commander eligibility is evaluated from the card's front face. This is
     // relevant to transforming and modal double-faced cards in the command zone.
@@ -219,10 +242,7 @@ export class ValidateBrawlCommanderTool {
       issues.push(`Card is not legal in ${format} (status: ${legalities[format] || 'unknown'})`);
     }
 
-    // Check Arena availability
-    const games = card.games || [];
-    arenaAvailable = games.includes('arena');
-    
+    // Arena availability can be satisfied by any Arena printing of this Oracle card.
     if (!arenaAvailable) {
       issues.push('Card is not available in Arena');
     }

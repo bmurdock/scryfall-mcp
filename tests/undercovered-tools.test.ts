@@ -4,6 +4,8 @@ import { SearchSetsTool } from '../src/tools/search-sets.js';
 import { RandomCardTool } from '../src/tools/random-card.js';
 import { ValidateBrawlCommanderTool } from '../src/tools/validate-brawl-commander.js';
 import { BatchCardAnalysisTool } from '../src/tools/batch-card-analysis.js';
+import { SearchAlternativesTool } from '../src/tools/search-alternatives.js';
+import { SearchFormatStaplesTool } from '../src/tools/search-format-staples.js';
 import { ScryfallAPIError } from '../src/types/mcp-types.js';
 
 describe('Under-Covered User-Facing Tools', () => {
@@ -225,6 +227,134 @@ describe('Under-Covered User-Facing Tools', () => {
       const tool = new BatchCardAnalysisTool({} as never);
 
       expect(tool.inputSchema.properties).not.toHaveProperty('group_by');
+    });
+  });
+
+  describe('SearchFormatStaplesTool', () => {
+    it('shows every requested candidate without advertising unavailable pagination', async () => {
+      const cards = Array.from({ length: 25 }, (_, index) => ({
+        id: `staple-${index + 1}`,
+        name: `Staple ${index + 1}`,
+        type_line: 'Artifact',
+        set_name: 'Test Set',
+        rarity: 'rare',
+        prices: { usd: '2.00' },
+        legalities: {},
+      }));
+      const tool = new SearchFormatStaplesTool({
+        searchCards: vi.fn().mockResolvedValue({ total_cards: 30, has_more: true, data: cards }),
+      } as never);
+
+      const result = await tool.execute({ format: 'modern', limit: 25 });
+
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toContain('Staple 25');
+      expect(result.content[0].text).not.toContain('Use page parameter');
+      expect(result.content[0].text).toContain('Showing 25 of 30 matching cards');
+    });
+  });
+
+  describe('SearchAlternativesTool', () => {
+    it('shows every requested alternative without advertising unavailable pagination', async () => {
+      const alternatives = Array.from({ length: 25 }, (_, index) => ({
+        id: `alternative-${index + 1}`,
+        name: `Alternative ${index + 1}`,
+        type_line: 'Instant',
+        set_name: 'Test Set',
+        rarity: 'common',
+        prices: { usd: '1.00' },
+        legalities: {},
+      }));
+      const tool = new SearchAlternativesTool({
+        getCard: vi.fn().mockResolvedValue({
+          id: 'target',
+          name: 'Target Card',
+          cmc: 2,
+          type_line: 'Instant',
+          prices: { usd: '10.00' },
+        }),
+        searchCards: vi.fn().mockResolvedValue({ total_cards: 30, has_more: true, data: alternatives }),
+      } as never);
+
+      const result = await tool.execute({ target_card: 'Target Card', direction: 'cheaper', limit: 25 });
+
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toContain('Alternative 25');
+      expect(result.content[0].text).not.toContain('Use page parameter');
+      expect(result.content[0].text).toContain('Showing 25 of 30 matching cards');
+    });
+
+    it.each([
+      ['10.00', 20, 'usd<=8'],
+      ['10.00', 4, 'usd<=4'],
+      ['1.40', 2, 'usd<=1.12'],
+    ] as const)('intersects the relative bound for a $%s target with a $%s cap', async (targetPrice, maxPrice, expectedCap) => {
+      const searchCards = vi.fn().mockResolvedValue({ total_cards: 0, has_more: false, data: [] });
+      const tool = new SearchAlternativesTool({
+        getCard: vi.fn().mockResolvedValue({
+          id: 'target',
+          name: 'Target Card',
+          cmc: 2,
+          type_line: 'Instant',
+          prices: { usd: targetPrice },
+        }),
+        searchCards,
+      } as never);
+
+      await tool.execute({ target_card: 'Target Card', direction: 'cheaper', max_price: maxPrice });
+
+      expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({
+        query: expect.stringContaining(`usd<${Number(targetPrice)} `),
+      }));
+      expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({
+        query: expect.stringContaining(expectedCap),
+      }));
+    });
+
+    it.each([
+      [5, 'usd>=12'],
+      [20, 'usd>=20'],
+    ])('intersects the 20%% upgrade threshold with a caller floor of $%s', async (minPrice, expectedFloor) => {
+      const searchCards = vi.fn().mockResolvedValue({ total_cards: 0, has_more: false, data: [] });
+      const tool = new SearchAlternativesTool({
+        getCard: vi.fn().mockResolvedValue({
+          id: 'target',
+          name: 'Target Card',
+          cmc: 2,
+          type_line: 'Instant',
+          prices: { usd: '10.00' },
+        }),
+        searchCards,
+      } as never);
+
+      await tool.execute({ target_card: 'Target Card', direction: 'upgrade', min_price: minPrice });
+
+      expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({
+        query: expect.stringContaining('usd>10'),
+      }));
+      expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({
+        query: expect.stringContaining(expectedFloor),
+      }));
+    });
+
+    it.each(['cheaper', 'upgrade'] as const)('rejects %s comparisons without a target USD price', async direction => {
+      const searchCards = vi.fn();
+      const tool = new SearchAlternativesTool({
+        getCard: vi.fn().mockResolvedValue({
+          id: 'target',
+          name: 'Target Card',
+          cmc: 2,
+          type_line: 'Instant',
+          prices: { usd: null },
+        }),
+        searchCards,
+      } as never);
+
+      const result = await tool.execute({ target_card: 'Target Card', direction });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('Target card needs a USD price');
+      expect(searchCards).not.toHaveBeenCalled();
     });
   });
 

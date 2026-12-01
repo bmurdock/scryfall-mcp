@@ -4,6 +4,9 @@ import { CacheService } from "../src/services/cache-service.js";
 import { RateLimiter } from "../src/services/rate-limiter.js";
 import { ScryfallClient } from "../src/services/scryfall-client.js";
 import type { ScryfallCard, ScryfallSearchResponse } from "../src/types/scryfall-api.js";
+import { SearchCardsTool } from "../src/tools/search-cards.js";
+import { ShowCardSearchTool } from "../src/tools/show-card-search.js";
+import { FindSynergisticCardsTool } from "../src/tools/find-synergistic-cards.js";
 
 function createCard(): ScryfallCard {
   return {
@@ -361,8 +364,34 @@ describe("ScryfallClient JSON parsing", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("returns successful empty text, widget and synergy searches for first-page not_found", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).pathname === "/cards/named") return Response.json(createCard());
+      return Response.json({ object: "error", code: "not_found", details: "No matches" }, { status: 404 });
+    });
+    const client = createClient();
+    const args = { query: "t:creature" };
+    const text = await new SearchCardsTool(client).execute(args);
+    expect(text.isError).toBeUndefined();
+    expect(text.content[0].text).toContain("No cards found");
+    const json = await new SearchCardsTool(client).execute({ ...args, format: "json" });
+    expect(JSON.parse(json.content[0].text)).toMatchObject({ total_cards: 0, has_more: false, cards: [] });
+    const widget = await new ShowCardSearchTool(client).execute(args);
+    expect(widget.structuredContent).toMatchObject({ totalCards: 0, hasMore: false, cards: [] });
+    const synergy = await new FindSynergisticCardsTool(client).execute({ focus_card: "Card 1" });
+    expect(synergy.content[0].text).toContain("No synergistic cards found");
+    expect(synergy.content[0].text).not.toContain("partial");
+  });
+
+  it("preserves a not_found error from a later upstream search page", async () => {
+    expectLog("error", "Scryfall API error", { operation: "scryfall_request" });
+    fetchMock.mockResolvedValue(Response.json({ code: "not_found" }, { status: 404 }));
+    await expect(createClient().searchCards({ query: "t:creature", page: 2, limit: 175 }))
+      .rejects.toMatchObject({ status: 404, apiCode: "not_found" });
+  });
+
   it.each([
-    [404, "not_found"],
+    [404, "other_error"],
     [422, "invalid_query"],
   ])("resets transient failure state after expected HTTP %s responses", async (status, code) => {
     expectLog("error", "Scryfall API error", { operation: "scryfall_request" });
@@ -388,7 +417,6 @@ describe("ScryfallClient JSON parsing", () => {
   });
 
   it("clears accumulated circuit backoff after a reachable 4xx recovery probe", async () => {
-    expectLog("error", "Scryfall API error", { operation: "scryfall_request" });
     vi.useFakeTimers();
     const realRateLimiter = new RateLimiter(1, 3, 2, 5);
     realRateLimiter.recordError(500);
@@ -411,7 +439,7 @@ describe("ScryfallClient JSON parsing", () => {
     try {
       const request = expect(
         client.searchCards({ query: "name:missing", limit: 1 })
-      ).rejects.toThrow("Recovery probe reached Scryfall");
+      ).resolves.toMatchObject({ data: [], total_cards: 0, has_more: false });
       await vi.advanceTimersByTimeAsync(5);
       await request;
       expect(realRateLimiter.getStatus()).toMatchObject({

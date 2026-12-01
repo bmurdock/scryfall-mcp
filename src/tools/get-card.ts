@@ -12,6 +12,7 @@ import {
   RateLimitError
 } from '../types/mcp-types.js';
 import { generateRequestId } from '../types/mcp-errors.js';
+import { SCRYFALL_LANGUAGE_CODES } from '../utils/scryfall-languages.js';
 
 /**
  * MCP Tool for retrieving a single Magic: The Gathering card
@@ -34,8 +35,8 @@ export class GetCardTool {
       },
       lang: {
         type: 'string',
-        description: '2-letter language code (default: en)',
-        pattern: '^[a-z]{2}$',
+        description: 'Scryfall language code (default: en)',
+        enum: [...SCRYFALL_LANGUAGE_CODES],
         default: 'en'
       },
       face: {

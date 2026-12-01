@@ -12,6 +12,10 @@ import {
   validateScryfallQuery as validateScryfallQueryCore,
   type ValidationResult as QueryValidationResult,
 } from "./query-validator.js";
+import {
+  isSupportedScryfallLanguage,
+  SCRYFALL_LANGUAGE_CODES,
+} from "./scryfall-languages.js";
 
 /**
  * Validates search cards parameters
@@ -190,29 +194,9 @@ export function validateSetCode(setCode: string): void {
  * Validates language code format
  */
 export function validateLanguageCode(langCode: string): void {
-  const validLanguages = [
-    "en",
-    "es",
-    "fr",
-    "de",
-    "it",
-    "pt",
-    "ja",
-    "ko",
-    "ru",
-    "zhs",
-    "zht",
-    "he",
-    "la",
-    "grc",
-    "ar",
-    "sa",
-    "ph",
-  ];
-
-  if (!validLanguages.includes(langCode.toLowerCase())) {
+  if (!isSupportedScryfallLanguage(langCode)) {
     throw new ValidationError(
-      `Invalid language code. Supported languages: ${validLanguages.join(", ")}`
+      `Invalid language code. Supported languages: ${SCRYFALL_LANGUAGE_CODES.join(", ")}`
     );
   }
 }

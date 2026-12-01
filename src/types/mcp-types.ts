@@ -5,6 +5,7 @@ import {
   trimmedString,
   normalizedEnum
 } from "../utils/input-normalization.js";
+import { SCRYFALL_LANGUAGE_CODES } from "../utils/scryfall-languages.js";
 
 // Tool Parameter Schemas
 export const SearchCardsParamsSchema = z.object({
@@ -50,7 +51,7 @@ export const GetCardParamsSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() : value,
     z.string().regex(/^[a-z0-9]{3,8}$/i, "Expected a 3-8 character set code")
   ).optional(),
-  lang: z.preprocess((value) => typeof value === "string" ? value.trim().toLowerCase() : value, z.string().length(2)).optional().default("en"),
+  lang: normalizedEnum(SCRYFALL_LANGUAGE_CODES).optional().default("en"),
   face: normalizedEnum(["front", "back"]).optional(),
   include_image: z.boolean().optional().default(true),
 });

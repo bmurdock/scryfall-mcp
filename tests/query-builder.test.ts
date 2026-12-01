@@ -132,6 +132,22 @@ describe('Natural-Language Query Builder', () => {
       expect(result.optimizations[0]?.type).toBe('broadening');
       expect(result.testSummary).toBeUndefined();
     });
+
+    it('does not report narrowing when existing constraints leave the query unchanged', async () => {
+      const mockClient = {
+        searchCards: vi.fn().mockResolvedValue({ total_cards: 350, data: [] }),
+      };
+
+      const result = await testAndAdjustQuery(
+        mockClient as never,
+        't:artifact f:commander usd<=10',
+        { optimize_for: 'precision', max_results: 20 }
+      );
+
+      expect(result.query).toBe('t:artifact f:commander usd<=10');
+      expect(result.optimizations).toEqual([]);
+      expect(mockClient.searchCards).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('query explanation helpers', () => {
@@ -164,6 +180,7 @@ describe('Natural-Language Query Builder', () => {
       expect(alternatives).toHaveLength(3);
       expect(alternatives.every((alternative) => alternative.type === 'optimization')).toBe(true);
       expect(alternatives.some((alternative) => alternative.description.includes('budget'))).toBe(true);
+      expect(alternatives.every((alternative) => alternative.query.includes('f:modern'))).toBe(true);
     });
   });
 
@@ -199,7 +216,7 @@ describe('Natural-Language Query Builder', () => {
       expect(result.explanation).toContain('priced <=$5');
     });
 
-    it('narrows an overly broad budget artifact search for commander', async () => {
+    it('does not claim to narrow an overly broad already-constrained artifact search', async () => {
       const parser = new NaturalLanguageParser();
       const mockClient = {
         searchCards: vi.fn(async () => ({
@@ -224,7 +241,7 @@ describe('Natural-Language Query Builder', () => {
       expect(result.query).toContain('t:artifact');
       expect(result.query).toContain('f:commander');
       expect(result.query).toContain('usd<=10');
-      expect(result.optimizations.some((optimization) => optimization.type === 'narrowing')).toBe(true);
+      expect(result.optimizations).toEqual([]);
       expect(result.testSummary).toEqual({ total_cards: 350, has_more: false });
       expect(result.explanation).toContain('artifact cards');
     });
@@ -252,6 +269,53 @@ describe('Natural-Language Query Builder', () => {
       expect(result.optimizations).toEqual([]);
       expect(result.testSummary).toBeUndefined();
       expect(result.query).toContain('f:modern');
+    });
+
+    it('keeps inferred formats on alternatives without creating conflicting format clauses', async () => {
+      const parser = new NaturalLanguageParser();
+      const builder = new QueryBuilderEngine(new ConceptExtractor(), { searchCards: vi.fn() } as never);
+
+      const result = await builder.build(
+        parser.parse('blue creatures for modern'),
+        { optimize_for: 'precision', max_results: 20, test_query: false }
+      );
+
+      expect(result.alternatives).toHaveLength(3);
+      expect(result.alternatives.every((alternative) => alternative.query.includes('f:modern'))).toBe(true);
+      expect(result.alternatives.every((alternative) => !alternative.query.includes('f:standard'))).toBe(true);
+      expect(result.alternatives.every((alternative) => !alternative.query.includes('f:commander'))).toBe(true);
+    });
+
+    it('renders natural numeric comparators as Scryfall comparisons', async () => {
+      const parser = new NaturalLanguageParser();
+      const builder = new QueryBuilderEngine(new ConceptExtractor(), { searchCards: vi.fn() } as never);
+
+      const result = await builder.build(
+        parser.parse('creatures with power 3 or greater, toughness less than 4, and mana cost at most 5'),
+        { optimize_for: 'budget', max_results: 20, test_query: false }
+      );
+
+      expect(result.query).toContain('pow>=3');
+      expect(result.query).toContain('tou<4');
+      expect(result.query).toContain('cmc<=5');
+      expect(result.query).not.toContain('pow=3');
+      expect(result.query).not.toContain('tou<=4');
+      expect(result.query).not.toContain('cmc=5');
+    });
+
+    it('preserves strict natural numeric boundaries in the generated query', async () => {
+      const parser = new NaturalLanguageParser();
+      const builder = new QueryBuilderEngine(new ConceptExtractor(), { searchCards: vi.fn() } as never);
+
+      const result = await builder.build(
+        parser.parse('creatures with power greater than 3 and toughness less than 4'),
+        { optimize_for: 'budget', max_results: 20, test_query: false }
+      );
+
+      expect(result.query).toContain('pow>3');
+      expect(result.query).toContain('tou<4');
+      expect(result.query).not.toContain('pow>=3');
+      expect(result.query).not.toContain('tou<=4');
     });
 
     it('preserves functional, subtype, and mechanic intent in generated queries', async () => {
