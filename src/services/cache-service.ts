@@ -1,18 +1,6 @@
 import { CacheEntry, CACHE_DURATIONS } from '../types/mcp-types.js';
 import { EnvValidators } from '../utils/env-parser.js';
 
-export interface SearchCacheKeyParams {
-  query: string;
-  page?: number;
-  limit?: number;
-  unique?: string;
-  direction?: string;
-  include_multilingual?: boolean;
-  include_variations?: boolean;
-  include_extras?: boolean;
-  order?: string;
-}
-
 /**
  * In-memory cache service with TTL support and size limits
  */
@@ -301,32 +289,8 @@ export class CacheService {
     this.clear();
   }
 
-  /**
-   * Creates a cache key for search queries.
-   *
-   * Cache identity must include every input that changes the upstream Scryfall
-   * search URL or returned result ordering. Build this from the normalized final
-   * request, not from raw tool input.
-   */
-  static createSearchKey({
-    query,
-    page = 1,
-    limit = 20,
-    unique,
-    direction,
-    include_multilingual,
-    include_variations,
-    include_extras,
-    order,
-  }: SearchCacheKeyParams): string {
-    const params = [query, page, limit];
-    if (unique && unique !== 'cards') params.push(`unique:${unique}`);
-    if (direction && direction !== 'auto') params.push(`dir:${direction}`);
-    if (include_multilingual) params.push('multilingual');
-    if (include_variations) params.push('variations');
-    if (include_extras) params.push('extras');
-    if (order) params.push(`order:${order}`);
-    return `search:${params.join(':')}`;
+  static createSearchPageKey(url: URL): string {
+    return `search-page:${url.href}`;
   }
 
   /**

@@ -75,7 +75,7 @@ export class ScryfallClient {
   private readonly baseUrl = "https://api.scryfall.com";
   private readonly searchApiPageSize = 175;
   private readonly inFlightCardLookups = new Map<string, SharedRequest<ScryfallCard>>();
-  private readonly inFlightSearches = new Map<string, SharedRequest<ScryfallSearchResponse>>();
+  private readonly inFlightSearchPages = new Map<string, SharedRequest<ScryfallSearchResponse>>();
   private readonly inFlightSets = new Map<string, SharedRequest<ScryfallSet[]>>();
   private rateLimiter: RateLimiter;
   private cache: CacheService;
@@ -355,17 +355,6 @@ export class ScryfallClient {
     currentRequestSignal()?.throwIfAborted();
     const reqId = requestId || generateRequestId();
     const searchRequest = this.normalizeSearchRequest(params);
-    const cacheKey = CacheService.createSearchKey({
-      query: searchRequest.query,
-      page: searchRequest.requestedPage,
-      limit: searchRequest.requestedLimit,
-      unique: searchRequest.unique,
-      direction: searchRequest.direction,
-      include_multilingual: searchRequest.include_multilingual,
-      include_variations: searchRequest.include_variations,
-      include_extras: searchRequest.include_extras,
-      order: searchRequest.order,
-    });
 
     mcpLogger.debug(
       {
@@ -378,40 +367,11 @@ export class ScryfallClient {
       "Card search started"
     );
 
-    // Check cache first
-    const cached = this.cache.getWithStats<ScryfallSearchResponse>(cacheKey);
-    if (cached) {
-      mcpLogger.debug(
-        { requestId: reqId, operation: "search_cards", cacheHit: true },
-        "Card search cache hit"
-      );
-      return cached;
-    }
-
-    return shareRequest(this.inFlightSearches, cacheKey,
-      () => this.fetchSearchResult(searchRequest, cacheKey, reqId));
-  }
-
-  private async fetchSearchResult(
-    searchRequest: NormalizedSearchRequest,
-    cacheKey: string,
-    reqId: string
-  ): Promise<ScryfallSearchResponse> {
     const requestedOffset = (searchRequest.requestedPage - 1) * searchRequest.requestedLimit;
     const startingApiPage = Math.floor(requestedOffset / this.searchApiPageSize) + 1;
     const relativeOffset = requestedOffset - ((startingApiPage - 1) * this.searchApiPageSize);
 
-    const searchPageParams = {
-      query: searchRequest.query,
-      include_extras: searchRequest.include_extras,
-      order: searchRequest.order,
-      unique: searchRequest.unique,
-      direction: searchRequest.direction,
-      include_multilingual: searchRequest.include_multilingual,
-      include_variations: searchRequest.include_variations,
-    };
-
-    const firstPage = await this.fetchSearchPage(searchPageParams, startingApiPage, reqId);
+    const firstPage = await this.fetchSearchPage(searchRequest, startingApiPage, reqId);
     const totalCards = firstPage.total_cards ?? firstPage.data.length;
     const requiredCount = Math.max(0, Math.min(searchRequest.requestedLimit, totalCards - requestedOffset));
     let fetchedCards = firstPage.data.length;
@@ -425,7 +385,7 @@ export class ScryfallClient {
       fetchedCards < relativeOffset + requiredCount &&
       currentPage.has_more
     ) {
-      currentPage = await this.fetchSearchPage(searchPageParams, nextApiPage, reqId);
+      currentPage = await this.fetchSearchPage(searchRequest, nextApiPage, reqId);
       collector.addPage(currentPage);
       fetchedCards += currentPage.data.length;
       nextApiPage++;
@@ -440,8 +400,6 @@ export class ScryfallClient {
       warnings: window.warnings,
     };
 
-    // Cache the result
-    this.cache.setWithType(cacheKey, data, "card_search");
     mcpLogger.debug(
       { requestId: reqId, operation: "search_cards", resultCount: data.data?.length },
       "Card search completed"
@@ -476,18 +434,11 @@ export class ScryfallClient {
   }
 
   private async fetchSearchPage(
-    params: {
-      query: string;
-      include_extras?: boolean;
-      order?: string;
-      unique?: string;
-      direction?: string;
-      include_multilingual?: boolean;
-      include_variations?: boolean;
-    },
+    params: NormalizedSearchRequest,
     apiPage: number,
     requestId: string
   ): Promise<ScryfallSearchResponse> {
+    currentRequestSignal()?.throwIfAborted();
     const url = new URL(`${this.baseUrl}/cards/search`);
     url.searchParams.set("q", params.query);
 
@@ -513,11 +464,21 @@ export class ScryfallClient {
       url.searchParams.set("dir", params.direction);
     }
 
-    // A first-page search miss is a valid list. Later pages can be unavailable.
-    const emptyPage: ScryfallSearchResponse | undefined = apiPage === 1
-      ? { object: "list", data: [], total_cards: 0, has_more: false }
-      : undefined;
-    return this.makeRequest<ScryfallSearchResponse>(url.toString(), requestId, emptyPage);
+    // Different logical limits and offsets can consume the same 175-card
+    // page. Only the final upstream URL identifies the data stored here.
+    const cacheKey = CacheService.createSearchPageKey(url);
+    const cached = this.cache.getWithStats<ScryfallSearchResponse>(cacheKey);
+    if (cached) return cached;
+    return shareRequest(this.inFlightSearchPages, cacheKey, async () => {
+      // A first-page search miss is a valid list. Later pages can be unavailable.
+      const emptyPage: ScryfallSearchResponse | undefined = apiPage === 1
+        ? { object: "list", data: [], total_cards: 0, has_more: false }
+        : undefined;
+      const page = await this.makeRequest<ScryfallSearchResponse>(url.href, requestId, emptyPage);
+      currentRequestSignal()?.throwIfAborted();
+      this.cache.setWithType(cacheKey, page, "card_search");
+      return page;
+    });
   }
 
   /**
@@ -775,7 +736,7 @@ export class ScryfallClient {
    */
   destroy(): void {
     this.inFlightCardLookups.clear();
-    this.inFlightSearches.clear();
+    this.inFlightSearchPages.clear();
     this.inFlightSets.clear();
 
     if (this.ownsCache) {

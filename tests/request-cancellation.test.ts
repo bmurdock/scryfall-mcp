@@ -60,7 +60,7 @@ describe('request cancellation', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['card', 'search'] as const)('keeps a shared %s request alive for its remaining caller', async kind => {
+  it.each(['card', 'search', 'overlapping search'] as const)('keeps a shared %s request alive for its remaining caller', async kind => {
     const { client, limiter } = clientFixture();
     let complete!: (response: Response) => void;
     let upstreamSignal: AbortSignal | undefined;
@@ -70,12 +70,12 @@ describe('request cancellation', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const controller = new AbortController();
-    const lookup = () => kind === 'card'
+    const lookup = (limit = 1) => kind === 'card'
       ? client.getCard({ identifier: 'shared' })
-      : client.searchCards({ query: 'shared', limit: 1 });
+      : client.searchCards({ query: 'shared', limit });
     const first = withRequestSignal(controller.signal, lookup);
     const firstResult = first.catch(error => error);
-    const second = lookup();
+    const second = lookup(kind === 'overlapping search' ? 20 : 1);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     controller.abort();
     expect((await firstResult).name).toBe('AbortError');
