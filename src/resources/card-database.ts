@@ -7,7 +7,7 @@ import { CacheService } from '../services/cache-service.js';
 import { BulkDataInfo, ScryfallCard } from '../types/scryfall-api.js';
 import { ScryfallAPIError } from '../types/mcp-types.js';
 import { mcpLogger } from '../services/logger.js';
-import { currentRequestSignal, withRequestSignal } from '../services/request-context.js';
+import { currentRequestSignal, shareRequest, withRequestSignal, type SharedRequest } from '../services/request-context.js';
 
 type BulkSnapshotMetadata = {
   updatedAt: string;
@@ -53,9 +53,12 @@ export class CardDatabaseResource {
   private lastUpdateCheck = 0;
   private nextUpdateCheckAt = 0;
   private readonly updateCheckInterval = 24 * 60 * 60 * 1000; // 24 hours
+  // Keep one extra daily interval for failed refreshes, subject to cache capacity.
+  private readonly snapshotRetention = 2 * this.updateCheckInterval;
   private readonly refreshFailureRetryInterval = 5 * 60 * 1000; // 5 minutes
-  private rebuildInFlight?: Promise<string>;
-  private rebuildSignal?: AbortSignal;
+  private refreshFailure?: Error;
+  private readonly snapshotReads = new Map<string, SharedRequest<string>>();
+  private activeRead?: Promise<string>;
   private readonly lifecycle = new AbortController();
   private diskSnapshot?: DiskBulkSnapshot;
   private readonly diskCacheDir = join(tmpdir(), 'scryfall-mcp');
@@ -80,7 +83,25 @@ export class CardDatabaseResource {
     const signal = callerSignal
       ? AbortSignal.any([callerSignal, this.lifecycle.signal])
       : this.lifecycle.signal;
-    return withRequestSignal(signal, () => this.readSnapshot());
+    // One producer owns the metadata deadline, rebuild and failure backoff.
+    // Cancelling a reader only stops that producer when no readers remain.
+    return withRequestSignal(signal, () =>
+      shareRequest(this.snapshotReads, BULK_PAYLOAD_KEY, () => this.startSnapshotRead())
+    );
+  }
+
+  private async startSnapshotRead(): Promise<string> {
+    // The last cancellation releases the shared entry before file cleanup ends.
+    if (this.activeRead) {
+      await this.activeRead.catch(() => undefined);
+      currentRequestSignal()?.throwIfAborted();
+    }
+    this.activeRead = this.readSnapshot();
+    try {
+      return await this.activeRead;
+    } finally {
+      this.activeRead = undefined;
+    }
   }
 
   private async readSnapshot(): Promise<string> {
@@ -90,13 +111,12 @@ export class CardDatabaseResource {
       const cachedMetadata = this.cache.get<BulkSnapshotMetadata>(BULK_METADATA_KEY);
       const diskPayload = await this.getDiskSnapshotIfCurrent(bulkInfo);
       currentRequestSignal()?.throwIfAborted();
-      const cachedIsCurrent = Boolean(
-        cachedPayload &&
-        cachedMetadata &&
-        (!bulkInfo || cachedMetadata.updatedAt === bulkInfo.updated_at)
-      );
-
-      if (cachedPayload && cachedIsCurrent) {
+      if (cachedPayload && (!bulkInfo || cachedMetadata?.updatedAt === bulkInfo.updated_at)) {
+        if (bulkInfo) {
+          // Only a successful upstream check renews the fallback's lifetime.
+          this.cache.updateTTL(BULK_PAYLOAD_KEY, this.snapshotRetention);
+          this.cache.updateTTL(BULK_METADATA_KEY, this.snapshotRetention);
+        }
         return cachedPayload;
       }
 
@@ -104,13 +124,18 @@ export class CardDatabaseResource {
         return diskPayload;
       }
 
+      // A failed check and a check that is not yet due both lack metadata.
+      // Without a fallback, propagate the failure until the retry window opens.
+      if (this.refreshFailure) throw this.refreshFailure;
+
       try {
-        return await this.rebuildSerializedSnapshotOnce(bulkInfo);
+        return await this.rebuildSerializedSnapshot(bulkInfo);
       } catch (error) {
         currentRequestSignal()?.throwIfAborted();
         // Keep serving the last complete snapshot, but do not suppress a
         // failed refresh for the full metadata-check interval.
         this.nextUpdateCheckAt = Date.now() + this.refreshFailureRetryInterval;
+        this.refreshFailure = error instanceof Error ? error : new Error('Bulk refresh failed');
         if (cachedPayload) {
           mcpLogger.warn(
             { operation: 'bulk_snapshot_refresh', error },
@@ -152,26 +177,21 @@ export class CardDatabaseResource {
    * Returns remote bulk metadata when the update check interval has elapsed.
    */
   private async getBulkInfoIfUpdateCheckDue(): Promise<BulkDataInfo | undefined> {
-    const now = Date.now();
-    if (now < this.nextUpdateCheckAt) {
+    if (Date.now() < this.nextUpdateCheckAt) {
       return undefined;
     }
 
-    this.lastUpdateCheck = now;
-    // Other warm readers can use the current snapshot while metadata is in flight.
-    this.nextUpdateCheckAt = now + this.updateCheckInterval;
+    this.lastUpdateCheck = Date.now();
+    this.refreshFailure = undefined;
 
     try {
       const bulkInfo = await this.getOracleCardsBulkInfo();
       this.nextUpdateCheckAt = Date.now() + this.updateCheckInterval;
       return bulkInfo;
     } catch (error) {
-      if (currentRequestSignal()?.aborted) {
-        this.lastUpdateCheck = 0;
-        this.nextUpdateCheckAt = 0;
-        currentRequestSignal()!.throwIfAborted();
-      }
+      currentRequestSignal()?.throwIfAborted();
       this.nextUpdateCheckAt = Date.now() + this.refreshFailureRetryInterval;
+      this.refreshFailure = error instanceof Error ? error : new Error('Bulk metadata unavailable');
       mcpLogger.warn({ operation: 'bulk_update_check', error }, 'Failed to check for bulk data updates');
       return undefined;
     }
@@ -189,24 +209,6 @@ export class CardDatabaseResource {
     }
 
     return oracleCards;
-  }
-
-  private async rebuildSerializedSnapshotOnce(knownBulkInfo?: BulkDataInfo): Promise<string> {
-    // A new reader must not join a cancelled rebuild or race its file cleanup.
-    if (this.rebuildSignal?.aborted) {
-      await this.rebuildInFlight?.catch(() => undefined);
-    }
-    currentRequestSignal()?.throwIfAborted();
-    if (!this.rebuildInFlight) {
-      this.rebuildSignal = currentRequestSignal();
-      this.rebuildInFlight = this.rebuildSerializedSnapshot(knownBulkInfo)
-        .finally(() => {
-          this.rebuildInFlight = undefined;
-          this.rebuildSignal = undefined;
-        });
-    }
-
-    return this.rebuildInFlight;
   }
 
   /**
@@ -245,8 +247,9 @@ export class CardDatabaseResource {
           'Bulk snapshot exceeds in-memory cache limit'
         );
         await this.retainDiskSnapshot(snapshotFile.path, oracleCards.updated_at, totalCards, payloadBytes);
+        this.cache.delete(BULK_PAYLOAD_KEY);
       } else {
-        this.cache.setWithType(BULK_PAYLOAD_KEY, payload, 'bulk_data', { sizeBytes: payloadBytes });
+        this.cache.set(BULK_PAYLOAD_KEY, payload, this.snapshotRetention, { sizeBytes: payloadBytes });
         await this.clearDiskSnapshot();
         this.lastBuildDiagnostics = {
           ...this.lastBuildDiagnostics,
@@ -254,10 +257,10 @@ export class CardDatabaseResource {
         };
       }
 
-      this.cache.setWithType(BULK_METADATA_KEY, {
+      this.cache.set(BULK_METADATA_KEY, {
         updatedAt: oracleCards.updated_at,
         totalCards,
-      }, 'bulk_data');
+      }, this.snapshotRetention);
 
       return payload;
     } finally {
@@ -462,6 +465,9 @@ export class CardDatabaseResource {
    * Forces a refresh of the bulk data
    */
   async forceRefresh(): Promise<void> {
+    // A warm read may have already selected the snapshot being invalidated.
+    const pending = this.snapshotReads.get(BULK_PAYLOAD_KEY);
+    if (pending) await pending.promise.catch(() => undefined);
     this.cache.delete(BULK_PAYLOAD_KEY);
     this.cache.delete(BULK_METADATA_KEY);
     await this.clearDiskSnapshot();
@@ -472,7 +478,7 @@ export class CardDatabaseResource {
 
   async destroy(): Promise<void> {
     this.lifecycle.abort();
-    await this.rebuildInFlight?.catch(() => undefined);
+    await this.activeRead?.catch(() => undefined);
     await this.clearDiskSnapshot();
   }
 

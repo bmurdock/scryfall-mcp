@@ -38,7 +38,7 @@ export class CacheService {
     }
 
     const now = Date.now();
-    if (now - entry.timestamp > entry.ttl) {
+    if (now - entry.timestamp >= entry.ttl) {
       this.currentMemoryUsage -= this.getEntrySize(key, entry);
       this.cache.delete(key);
       return null;
@@ -166,7 +166,7 @@ export class CacheService {
     const keysToDelete: string[] = [];
 
     for (const [key, entry] of this.cache.entries()) {
-      if (now - entry.timestamp > entry.ttl) {
+      if (now - entry.timestamp >= entry.ttl) {
         keysToDelete.push(key);
       }
     }
