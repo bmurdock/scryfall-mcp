@@ -24,12 +24,12 @@ The default `User-Agent` is `ScryfallMCPServer/<APP_VERSION>`, derived from `src
 
 Current cache durations in code:
 
-- card search: 30 minutes
+- Card searches cache each upstream page for 30 minutes. Overlapping result windows share the same page and in-flight request when the final URL matches.
 - card details: 24 hours
 - card prices: 6 hours
 - set-model data and normal refresh cadence: 1 week
-- serialized set snapshot fallback: retained for up to 4 weeks, subject to cache capacity
-- bulk data: 24 hours
+- Serialized set snapshots and their underlying fallback data remain available for up to 4 weeks, subject to cache capacity.
+- Bulk metadata is cached for 24 hours. In-memory card snapshots are retained for up to 48 hours after a successful build or revalidation, subject to cache capacity.
 
 Important implementation notes:
 
