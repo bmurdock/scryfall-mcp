@@ -4,6 +4,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { ValidationError } from '../types/mcp-types.js';
 import { mcpLogger } from '../services/logger.js';
 import { currentRequestSignal } from '../services/request-context.js';
+import { validateCount } from '../utils/validators.js';
 
 const RULES_PATH = fileURLToPath(new URL('../../mtgrules.txt', import.meta.url));
 const MAX_QUERY_LENGTH = 2000;
@@ -32,7 +33,7 @@ export class QueryRulesTool {
         pattern: '^[1-9]\\d*$'
       },
       context_lines: {
-        type: 'number',
+        type: 'integer',
         default: 3,
         minimum: 1,
         maximum: 10,
@@ -116,10 +117,7 @@ export class QueryRulesTool {
       throw new ValidationError('Section must be a positive number as string');
     }
 
-    const contextLines = params.context_lines ?? 3;
-    if (typeof contextLines !== 'number' || contextLines < 1 || contextLines > 10) {
-      throw new ValidationError('Context lines must be a number between 1 and 10');
-    }
+    const contextLines = validateCount(params.context_lines, 'Context lines', this.inputSchema.properties.context_lines);
 
     const exactMatch = params.exact_match ?? false;
     if (typeof exactMatch !== 'boolean') {

@@ -17,6 +17,22 @@ import {
   SCRYFALL_LANGUAGE_CODES,
 } from "./scryfall-languages.js";
 
+/** Keep manually validated counts in sync with the advertised tool schema. */
+export function validateCount(
+  value: unknown,
+  label: string,
+  schema: { minimum: number; maximum: number; default: number }
+): number {
+  const count = value === undefined ? schema.default : value;
+  if (typeof count !== "number" || !Number.isInteger(count) ||
+      count < schema.minimum || count > schema.maximum) {
+    throw new ValidationError(
+      `${label} must be between ${schema.minimum} and ${schema.maximum} (whole numbers only)`
+    );
+  }
+  return count;
+}
+
 /**
  * Validates search cards parameters
  */

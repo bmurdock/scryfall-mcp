@@ -1,4 +1,5 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { validateCount } from '../utils/validators.js';
 import { RateLimitError, ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
 import { MagicFormat, ScryfallCard } from '../types/scryfall-api.js';
 import { normalizeLowercaseString, normalizeTrimmedString } from '../utils/input-normalization.js';
@@ -74,7 +75,7 @@ export class FindSynergisticCardsTool {
         description: 'Include synergistic lands'
       },
       limit: {
-        type: 'number',
+        type: 'integer',
         default: 15,
         minimum: 1,
         maximum: 50,
@@ -147,10 +148,7 @@ export class FindSynergisticCardsTool {
       throw new ValidationError('Include lands must be a boolean');
     }
 
-    const limit = params.limit || 15;
-    if (typeof limit !== 'number' || limit < 1 || limit > 50) {
-      throw new ValidationError('Limit must be a number between 1 and 50');
-    }
+    const limit = validateCount(params.limit, 'Limit', this.inputSchema.properties.limit);
 
     const arenaOnly = params.arena_only ?? false;
     if (typeof arenaOnly !== 'boolean') {

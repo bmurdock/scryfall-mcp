@@ -26,14 +26,14 @@ export class SearchCardsTool {
           'Scryfall search query using their syntax (e.g., "lightning bolt", "c:red type:instant", "set:dom")',
       },
       limit: {
-        type: "number",
+        type: "integer",
         description: "Number of cards to return (1-175)",
         minimum: 1,
         maximum: 175,
         default: 20,
       },
       page: {
-        type: "number",
+        type: "integer",
         description: "Page number for pagination (starts at 1)",
         minimum: 1,
         default: 1,
