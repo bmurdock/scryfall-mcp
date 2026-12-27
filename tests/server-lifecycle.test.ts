@@ -85,6 +85,44 @@ describe('server lifecycle and protocol boundaries', () => {
     expect(logs).not.toContain(marker);
   });
 
+  it('reports actual deck legality through MCP and distinguishes unavailable formats', async () => {
+    const { sdkServer, appServer } = await createConfiguredServer();
+    Object.assign((appServer as unknown as { scryfallClient: object }).scryfallClient, {
+      getCard: async () => ({
+        name: 'Example', type_line: 'Artifact', rarity: 'rare', prices: {},
+        legalities: { modern: 'banned', standard: 'not_legal', vintage: 'restricted', legacy: 'legal' },
+      }),
+    });
+    const client = new Client({ name: 'deck-legality-test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const getDeck = (format: string) => client.getPrompt({
+      name: 'build_deck', arguments: { card_identifier: 'Example', format },
+    });
+    try {
+      await sdkServer.connect(serverTransport);
+      await client.connect(clientTransport);
+      for (const [format, message] of [
+        ['Modern', 'status: banned'], ['standard', 'status: not_legal'],
+        ['unknown', 'No legality information for unknown'], ['constructor', 'No legality information for constructor'],
+      ]) {
+        expectLog('error', 'Prompt generation failed', { promptName: 'build_deck' });
+        await expect(getDeck(format)).rejects.toMatchObject({
+          code: -32602, message: expect.stringContaining(message),
+        });
+      }
+      for (const [format, status] of [['vintage', 'restricted'], ['legacy', 'legal']]) {
+        const result = await getDeck(format);
+        expect(result.messages[0].content).toMatchObject({
+          type: 'text', text: expect.stringContaining('**Format Legality:** ' + status),
+        });
+      }
+    } finally {
+      await client.close();
+      await sdkServer.close();
+      await appServer.destroy();
+    }
+  });
+
   it('preserves actionable prompt validation errors over the MCP wire', async () => {
     expectLog("error", "Prompt generation failed", { promptName: "build_deck" });
     expectLog("error", "Prompt generation failed", { promptName: "analyze_card" });
