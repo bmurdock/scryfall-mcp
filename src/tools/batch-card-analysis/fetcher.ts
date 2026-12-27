@@ -1,7 +1,7 @@
-import { ScryfallClient } from '../../services/scryfall-client.js';
+import { ScryfallClient, type CardLookupParams } from '../../services/scryfall-client.js';
 import { RateLimitError, ScryfallAPIError, ValidationError } from '../../types/mcp-types.js';
 import { ScryfallCard } from '../../types/scryfall-api.js';
-import { currentRequestSignal } from '../../services/request-context.js';
+import { currentRequestSignal, withRequestSignal } from '../../services/request-context.js';
 
 // This bounds helper-level scheduling for injected clients. The production
 // ScryfallClient still serializes upstream Scryfall request completion through
@@ -43,56 +43,47 @@ export async function fetchCardMapWithDiagnostics(
   const fuzzyResolutions: FuzzyCardResolution[] = [];
   let nextIndex = 0;
   let attempted = 0;
-  let stopped = false;
+  const caller = currentRequestSignal();
+  const batch = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, batch.signal]) : batch.signal;
+  // Release just this batch's consumers. Other callers can still need a queued lookup.
+  const lookup = (params: CardLookupParams) =>
+    withRequestSignal(signal, () => scryfallClient.getCard(params));
   let rateLimitError: RateLimitError | undefined;
   let fatalError: unknown;
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const match = options.match ?? 'fuzzy';
 
+  const resolveCard = async (identifier: string) => {
+    if (match !== 'exact') return lookup({ identifier });
+    try {
+      return await lookup({ identifier, match });
+    } catch (error) {
+      if (!options.fallbackToFuzzy || !(error instanceof ScryfallAPIError && error.status === 404)) {
+        throw error;
+      }
+      const card = await lookup({ identifier });
+      fuzzyResolutions.push({ requestedName: identifier, resolvedName: card.name });
+      return card;
+    }
+  };
+
   const workerCount = Math.min(Math.max(1, concurrency), cardList.length);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (!stopped && nextIndex < cardList.length) {
-      currentRequestSignal()?.throwIfAborted();
+    while (!batch.signal.aborted && nextIndex < cardList.length) {
+      caller?.throwIfAborted();
       const currentIndex = nextIndex;
       nextIndex += 1;
       attempted += 1;
       const cardName = cardList[currentIndex];
 
       try {
-        const lookupParams = match === 'exact'
-          ? { identifier: cardName, match }
-          : { identifier: cardName };
-        const card = await scryfallClient.getCard(lookupParams);
+        const card = await resolveCard(cardName);
         cards.set(cardName, card);
       } catch (error) {
-        currentRequestSignal()?.throwIfAborted();
+        caller?.throwIfAborted();
+        if (batch.signal.aborted) break;
         if (error instanceof ScryfallAPIError && error.status === 404) {
-          if (match === 'exact' && options.fallbackToFuzzy) {
-            try {
-              const fuzzyCard = await scryfallClient.getCard({ identifier: cardName });
-              cards.set(cardName, fuzzyCard);
-              fuzzyResolutions.push({
-                requestedName: cardName,
-                resolvedName: fuzzyCard.name,
-              });
-              continue;
-            } catch (fallbackError) {
-              currentRequestSignal()?.throwIfAborted();
-              if (fallbackError instanceof ScryfallAPIError && fallbackError.status === 404) {
-                notFound.push(cardName);
-                continue;
-              }
-
-              if (fallbackError instanceof RateLimitError) {
-                rateLimitError = fallbackError;
-              } else {
-                fatalError = fallbackError;
-              }
-              stopped = true;
-              break;
-            }
-          }
-
           notFound.push(cardName);
           continue;
         }
@@ -102,13 +93,14 @@ export async function fetchCardMapWithDiagnostics(
         } else {
           fatalError = error;
         }
-        stopped = true;
+        batch.abort();
         break;
       }
     }
   });
 
   await Promise.all(workers);
+  caller?.throwIfAborted();
 
   return {
     cards,
