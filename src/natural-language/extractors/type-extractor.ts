@@ -73,6 +73,16 @@ export class TypePatternEngine {
     ['sweeper', { function: 'wipe', confidence: 0.88 }]
   ]);
 
+  // Only type nouns can extend an exclusion. Stop before an unrelated OR
+  // (for example, a choice of formats) or the next required property.
+  private readonly typeNoun = '(?:' + [...this.cardTypes]
+    .filter(([, entry]) => entry.type && !entry.type.startsWith('-') && !entry.function)
+    .map(([word]) => word).join('|') + ')';
+  private readonly excludedTypes = new RegExp(
+    '\\b(?:non[- ]?([a-z]+)|(?:not|without|excluding) (' + this.typeNoun + '(?: or ' + this.typeNoun + ')*))\\b',
+    'g'
+  );
+
   private readonly subtypes = new Map<string, SubtypeDefinition>([
     // Common creature types
     ['human', { subtype: 'human', category: 'creature', confidence: 0.90 }],
@@ -137,12 +147,34 @@ export class TypePatternEngine {
    */
   extract(text: string): TypeConcept[] {
     const concepts: TypeConcept[] = [];
-    const lowerText = text.toLowerCase();
-    
+    // Consume negative and alternative phrases before scanning individual
+    // words so that "non-creature" cannot also contribute a positive type.
+    const choices = new Set<string>();
+    const lowerText = text.toLowerCase()
+      .replace(this.excludedTypes, (phrase, single: string | undefined, chain: string | undefined) => {
+        for (const word of (single ?? chain!).split(' or ')) {
+          const type = this.cardTypes.get(word)?.type;
+          if (!type || type.startsWith('-') || (single && type.includes(' '))) return phrase;
+          for (const alternative of type.split(' OR ')) {
+            concepts.push({ type: '-t:' + alternative, confidence: 0.95 });
+          }
+        }
+        return ' ';
+      });
+    for (const match of lowerText.matchAll(/\b([a-z]+)(?= or ([a-z]+)\b)/g)) {
+      const left = this.cardTypes.get(match[1])?.type;
+      const right = this.cardTypes.get(match[2])?.type;
+      if (left && right) {
+        choices.add(left);
+        choices.add(right);
+      }
+    }
+
     for (const [pattern, definition] of this.cardTypes) {
       if (containsWholePhrase(lowerText, pattern)) {
         concepts.push({
           type: definition.type,
+          anyOf: definition.type ? choices.has(definition.type) : false,
           supertype: definition.supertype,
           function: definition.function,
           confidence: definition.confidence,

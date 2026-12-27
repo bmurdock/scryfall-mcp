@@ -309,7 +309,7 @@ describe('Natural Language Query Builder', () => {
       const priceMapping = mappings.find(m => m.operator === 'usd');
       expect(priceMapping).toBeDefined();
       expect(priceMapping?.value).toBe('10');
-      expect(priceMapping?.comparison).toBe('<=');
+      expect(priceMapping?.comparison).toBe('<');
     });
 
     it('should resolve conflicts correctly', () => {

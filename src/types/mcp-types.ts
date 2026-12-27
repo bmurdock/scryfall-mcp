@@ -113,28 +113,31 @@ export type RandomCardParams = z.infer<typeof RandomCardParamsSchema>;
 export type SearchSetsParams = z.infer<typeof SearchSetsParamsSchema>;
 
 // Build Scryfall Query Parameters
+export const QUERY_FORMATS = [
+  "standard",
+  "modern",
+  "legacy",
+  "vintage",
+  "commander",
+  "pioneer",
+  "brawl",
+  "standardbrawl",
+  "pauper",
+  "penny",
+  "historic",
+  "alchemy",
+] as const;
+
 export const BuildQueryParamsSchema = z.object({
   natural_query: trimmedString(1, "Natural query cannot be empty")
     .pipe(z.string().max(500, "Natural query too long (max 500 characters)")),
 
-  format: normalizedEnum([
-    "standard",
-    "modern",
-    "legacy",
-    "vintage",
-    "commander",
-    "pioneer",
-    "brawl",
-    "pauper",
-    "penny",
-    "historic",
-    "alchemy",
-  ]).optional(),
+  format: normalizedEnum(QUERY_FORMATS).optional(),
 
   optimize_for: normalizedEnum(["precision", "recall", "discovery", "budget"]).default("precision"),
 
   max_results: z
-    .number()
+    .number().int()
     .min(1, "Max results must be at least 1")
     .max(175, "Max results cannot exceed 175")
     .default(20),

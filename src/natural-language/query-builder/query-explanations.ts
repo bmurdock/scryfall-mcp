@@ -1,124 +1,31 @@
-import {
-  AlternativeQuery,
-  BuildOptions,
-  ConceptMapping,
-  ParsedQuery,
-} from '../types.js';
-import { applyOptimization } from './query-optimization.js';
-import { applyFormat } from './query-assembly.js';
+import { ConceptMapping } from '../types.js';
 import { formatPriceAmount } from '../../utils/formatters.js';
+import { clauses } from './query-assembly.js';
 
-export function generateExplanation(mappings: ConceptMapping[], options: BuildOptions): string {
-  const explanations: string[] = [];
+const colorNames = new Map([
+  ['w', 'white'], ['u', 'blue'], ['b', 'black'], ['r', 'red'], ['g', 'green'],
+  ['c', 'colorless'], ['m', 'multicolor']
+]);
 
-  const colorMappings = mappings.filter(m => m.operator === 'c' || m.operator === 'id');
-  const typeMappings = mappings.filter(m => m.operator === 't');
-  const functionMappings = mappings.filter(m => m.operator === 'function' || m.operator === 'o');
-  const priceMappings = mappings.filter(m => ['usd', 'eur', 'tix'].includes(m.operator));
-  const statMappings = mappings.filter(m => ['pow', 'tou', 'cmc'].includes(m.operator));
-
-  if (colorMappings.length > 0) {
-    explanations.push(explainColorConstraints(colorMappings));
-  }
-
-  if (typeMappings.length > 0) {
-    explanations.push(explainTypeConstraints(typeMappings));
-  }
-
-  if (functionMappings.length > 0) {
-    explanations.push(explainFunctionConstraints(functionMappings));
-  }
-
-  if (priceMappings.length > 0) {
-    explanations.push(explainPriceConstraints(priceMappings));
-  }
-
-  if (statMappings.length > 0) {
-    explanations.push(explainStatConstraints(statMappings));
-  }
-
-  if (options.format) {
-    explanations.push(`legal in ${options.format} format`);
-  }
-
-  return explanations.join(', ');
-}
-
-function explainColorConstraints(mappings: ConceptMapping[]): string {
-  const colorNames = mappings.map(m => {
-    const names = m.alternatives
-      ? m.alternatives.map(getColorName).join(' or ')
-      : m.value.split('').map(getColorName).join(' and ');
-    const qualifier = m.negation ? 'not ' : m.comparison === '=' ? 'exactly ' : '';
-    return `${qualifier}${m.negation && m.alternatives ? `(${names})` : names}`;
+export function generateExplanation(mappings: ConceptMapping[]): string {
+  return clauses(mappings).map(group => {
+    const { operator, comparison, source } = group[0];
+    const values = group.map(m => {
+      const value = operator === 'c'
+        ? [...m.value].map(c => colorNames.get(c) ?? c).join(' and ')
+        : m.value;
+      return (m.negation ? 'not ' : '') + (operator === 'c' && comparison === '=' ? 'exactly ' : '') + value;
+    }).join(' or ');
+    switch (operator) {
+      case 'c': return 'Cards that are ' + values;
+      case 't': return values + ' cards';
+      case 'f': return group[0].negation ? 'exclude ' + group[0].value + ' legality' : 'legal in ' + values + ' format';
+      case 'mana': return 'mana cost ' + values;
+      case 'usd': case 'eur': case 'tix':
+        return (source === 'inferred' ? 'estimated threshold, ' : '') + 'priced ' + comparison + formatPriceAmount(values, operator);
+      case 'cmc': case 'pow': case 'tou': return operator + ' ' + comparison + values;
+      case 'function': case 'o': return group[0].negation ? 'without ' + group[0].value : 'with ' + values + ' effects';
+      default: return operator + ' ' + values;
+    }
   }).join(' and ');
-  return `Cards that are ${colorNames}`;
-}
-
-function explainTypeConstraints(mappings: ConceptMapping[]): string {
-  const types = mappings.map(m => m.value).join(' or ');
-  return `${types} cards`;
-}
-
-function explainFunctionConstraints(mappings: ConceptMapping[]): string {
-  const functions = mappings.map(m => m.value).join(' or ');
-  return `with ${functions} effects`;
-}
-
-function explainPriceConstraints(mappings: ConceptMapping[]): string {
-  const prices = mappings.map(m => `${m.comparison}${formatPriceAmount(m.value, m.operator)}`).join(' and ');
-  return `priced ${prices}`;
-}
-
-function explainStatConstraints(mappings: ConceptMapping[]): string {
-  const stats = mappings.map(m => `${m.operator} ${m.comparison}${m.value}`).join(' and ');
-  return `with ${stats}`;
-}
-
-function getColorName(code: string): string {
-  const colorMap = new Map([
-    ['w', 'white'], ['u', 'blue'], ['b', 'black'], ['r', 'red'], ['g', 'green'],
-    ['c', 'colorless'], ['m', 'multicolor']
-  ]);
-
-  return colorMap.get(code) || code;
-}
-
-export function generateAlternatives(
-  parsed: ParsedQuery,
-  mappings: ConceptMapping[],
-  options: BuildOptions,
-  buildBaseQuery: (mappings: ConceptMapping[]) => string
-): AlternativeQuery[] {
-  const alternatives: AlternativeQuery[] = [];
-  const baseQuery = applyFormat(buildBaseQuery(mappings), options.format);
-  const hasFormatConstraint = options.format !== undefined || mappings.some(mapping => mapping.operator === 'f');
-
-  if (!hasFormatConstraint) {
-    const popularFormats = ['standard', 'modern', 'commander', 'legacy'];
-    for (const format of popularFormats) {
-      const altQuery = baseQuery + ` f:${format}`;
-      alternatives.push({
-        query: altQuery,
-        description: `Same search restricted to ${format} format`,
-        type: 'format_restriction',
-        confidence: 0.8
-      });
-    }
-  }
-
-  const strategies = ['precision', 'recall', 'discovery', 'budget'];
-  for (const strategy of strategies) {
-    if (strategy !== options.optimize_for) {
-      const altQuery = applyOptimization(baseQuery, strategy);
-      alternatives.push({
-        query: altQuery,
-        description: `Optimized for ${strategy}`,
-        type: 'optimization',
-        confidence: 0.7
-      });
-    }
-  }
-
-  return alternatives.slice(0, 3);
 }

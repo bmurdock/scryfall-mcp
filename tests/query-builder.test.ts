@@ -3,44 +3,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { NaturalLanguageParser } from '../src/natural-language/parser.js';
 import { ConceptExtractor } from '../src/natural-language/concept-extractor.js';
 import { QueryBuilderEngine } from '../src/natural-language/query-builder.js';
-import { buildBaseQuery, applyFormat } from '../src/natural-language/query-builder/query-assembly.js';
-import {
-  applyOptimization,
-  testAndAdjustQuery,
-} from '../src/natural-language/query-builder/query-optimization.js';
-import {
-  generateAlternatives,
-  generateExplanation,
-} from '../src/natural-language/query-builder/query-explanations.js';
-import { ConceptMapping, ParsedQuery } from '../src/natural-language/types.js';
+import { buildBaseQuery } from '../src/natural-language/query-builder/query-assembly.js';
+import { generateAlternatives } from '../src/natural-language/query-builder/query-optimization.js';
+import { generateExplanation } from '../src/natural-language/query-builder/query-explanations.js';
+import { ConceptMapping, BuildOptions } from '../src/natural-language/types.js';
 
-function createEmptyParsedQuery(overrides: Partial<ParsedQuery> = {}): ParsedQuery {
-  return {
-    colors: [],
-    types: [],
-    subtypes: [],
-    keywords: [],
-    abilities: [],
-    mechanics: [],
-    manaCost: [],
-    powerToughness: [],
-    priceConstraints: [],
-    formats: [],
-    legality: [],
-    archetypes: [],
-    deckRoles: [],
-    strategies: [],
-    sets: [],
-    rarity: [],
-    timeConstraints: [],
-    namePatterns: [],
-    flavorText: [],
-    artist: [],
-    confidence: 0.8,
-    ambiguities: [],
-    context: {},
-    ...overrides,
-  };
+function build(client: unknown, text: string, options: BuildOptions) {
+  return new QueryBuilderEngine(new ConceptExtractor(), client as never)
+    .build(new NaturalLanguageParser().parse(text), { test_query: true, ...options });
 }
 
 describe('Natural-Language Query Builder', () => {
@@ -62,22 +32,24 @@ describe('Natural-Language Query Builder', () => {
       expect(query).toContain('pow>=2');
     });
 
-    it('adds format restrictions without disturbing the existing query', () => {
-      expect(applyFormat('t:artifact usd<=5', 'commander')).toBe('t:artifact usd<=5 f:commander');
-      expect(applyFormat('', 'modern')).toBe('f:modern');
+    it('adds format restrictions without disturbing the existing query', async () => {
+      const result = await build({}, 'artifacts at most $5', { optimize_for: 'precision', format: 'commander', test_query: false });
+      expect(result.query).toBe('t:artifact usd<=5 f:commander');
+      expect((await build({}, '', { optimize_for: 'precision', format: 'modern', test_query: false })).query).toBe('f:modern');
     });
   });
 
   describe('query optimization helpers', () => {
-    it('applies strategy-specific optimization rules', () => {
-      expect(applyOptimization('t:creature pow:>=3', 'precision'))
-        .toContain('(f:standard OR f:modern OR f:commander)');
-      expect(applyOptimization('t:creature pow:>=3', 'precision'))
-        .toContain('usd<=50');
-      expect(applyOptimization('t:instant pow:>=3', 'recall'))
-        .toContain('(t:instant OR t:sorcery)');
-      expect(applyOptimization('t:artifact', 'budget')).toContain('usd<=5');
-      expect(applyOptimization('t:legendary', 'discovery')).toContain('(is:unique OR is:reserved OR is:promo)');
+    it.each([
+      ['precision', 'creatures with power at least 3', '(f:standard OR f:modern OR f:commander)'],
+      ['recall', 'instants with power at least 3', '(t:instant OR t:sorcery)'],
+      ['budget', 'artifacts', 'usd<=5'],
+      ['discovery', 'legendary', '(is:unique OR is:reserved OR is:promo)'],
+    ] as const)('offers %s as an alternative only', async (optimize_for, text, clause) => {
+      const result = await build({}, text, { optimize_for, test_query: false });
+      expect(result.query).not.toContain(clause);
+      expect(result.query).not.toContain('usd<=50');
+      expect(result.alternatives[0].query).toContain(clause);
     });
 
     it('broadens queries that return no results and narrows queries that are too broad', async () => {
@@ -90,26 +62,30 @@ describe('Natural-Language Query Builder', () => {
           .mockResolvedValueOnce({ total_cards: 18, data: [] }),
       };
 
-      const broadened = await testAndAdjustQuery(
+      const broadened = await build(
         mockClient as never,
-        't:artifact cmc:=4 usd:<=5',
+        'artifacts with cmc 4 at most $5',
         { optimize_for: 'precision', max_results: 20 }
       );
-      const narrowed = await testAndAdjustQuery(
+      const narrowed = await build(
         mockClient as never,
-        't:artifact',
+        'artifacts',
         { optimize_for: 'precision', max_results: 20 }
       );
 
-      expect(broadened.query).toContain('cmc<=4');
-      expect(broadened.query).toContain('usd<=10');
-      expect(broadened.optimizations[0]?.type).toBe('broadening');
-      expect(broadened.testSummary).toEqual({ total_cards: 12, has_more: false });
+      expect(broadened.query).toBe('t:artifact usd<=5 cmc=4');
+      expect(broadened.testSummary?.total_cards).toBe(0);
+      expect(broadened.alternatives[0].query).toContain('cmc<=4');
+      expect(broadened.alternatives[0].query).toContain('usd<=10');
+      expect(broadened.alternatives[0].type).toBe('broadening');
+      expect(broadened.alternatives[0].testSummary).toEqual({ total_cards: 12, has_more: false });
 
-      expect(narrowed.query).toContain('f:modern');
-      expect(narrowed.query).toContain('usd<=20');
-      expect(narrowed.optimizations[0]?.type).toBe('narrowing');
-      expect(narrowed.testSummary).toEqual({ total_cards: 18, has_more: false });
+      expect(narrowed.query).toBe('t:artifact');
+      expect(narrowed.testSummary?.total_cards).toBe(500);
+      expect(narrowed.alternatives[0].query).toContain('f:modern');
+      expect(narrowed.alternatives[0].query).toContain('usd<=20');
+      expect(narrowed.alternatives[0].type).toBe('narrowing');
+      expect(narrowed.alternatives[0].testSummary).toEqual({ total_cards: 18, has_more: false });
       expect(mockClient.searchCards).toHaveBeenCalledTimes(4);
     });
 
@@ -122,15 +98,18 @@ describe('Natural-Language Query Builder', () => {
           .mockRejectedValueOnce(new Error('temporary recount failure')),
       };
 
-      const result = await testAndAdjustQuery(
+      const result = await build(
         mockClient as never,
-        't:creature usd<=5',
+        'creatures at most $5',
         { optimize_for: 'precision', max_results: 20 }
       );
 
-      expect(result.query).toContain('usd<=10');
-      expect(result.optimizations[0]?.type).toBe('broadening');
-      expect(result.testSummary).toBeUndefined();
+      expect(result.query).toBe('t:creature usd<=5');
+      expect(result.testSummary?.total_cards).toBe(0);
+      expect(result.alternatives[0].query).toContain('usd<=10');
+      expect(result.alternatives[0].type).toBe('broadening');
+      expect(result.alternatives[0].testSummary).toBeUndefined();
+      expect(result.alternatives[0].verificationFailed).toBe(true);
     });
 
     it('does not report narrowing when existing constraints leave the query unchanged', async () => {
@@ -138,14 +117,14 @@ describe('Natural-Language Query Builder', () => {
         searchCards: vi.fn().mockResolvedValue({ total_cards: 350, data: [] }),
       };
 
-      const result = await testAndAdjustQuery(
+      const result = await build(
         mockClient as never,
-        't:artifact f:commander usd<=10',
+        'artifacts in commander at most $10',
         { optimize_for: 'precision', max_results: 20 }
       );
 
-      expect(result.query).toBe('t:artifact f:commander usd<=10');
-      expect(result.optimizations).toEqual([]);
+      expect(result.query).toBe('t:artifact usd<=10 f:commander');
+      expect(result.alternatives.every(alt => alt.type === 'optimization' && !alt.testSummary)).toBe(true);
       expect(mockClient.searchCards).toHaveBeenCalledTimes(1);
     });
   });
@@ -159,17 +138,9 @@ describe('Natural-Language Query Builder', () => {
         { operator: 'o', value: 'counter target spell', confidence: 0.8 },
       ];
 
-      const explanation = generateExplanation(mappings, {
-        optimize_for: 'precision',
-        format: 'modern',
-        max_results: 20,
-      });
-      const alternatives = generateAlternatives(
-        createEmptyParsedQuery(),
-        mappings,
-        { optimize_for: 'precision', format: 'modern', max_results: 20 },
-        buildBaseQuery
-      );
+      mappings.push({ operator: 'f', value: 'modern', confidence: 1, conjunction: true });
+      const explanation = generateExplanation(mappings);
+      const alternatives = generateAlternatives(mappings, { optimize_for: 'precision', format: 'modern' }, undefined);
 
       expect(explanation).toContain('Cards that are blue');
       expect(explanation).toContain('instant cards');
@@ -177,9 +148,9 @@ describe('Natural-Language Query Builder', () => {
       expect(explanation).toContain('priced <=$5');
       expect(explanation).toContain('legal in modern format');
 
-      expect(alternatives).toHaveLength(3);
+      expect(alternatives).toHaveLength(2);
       expect(alternatives.every((alternative) => alternative.type === 'optimization')).toBe(true);
-      expect(alternatives.some((alternative) => alternative.description.includes('budget'))).toBe(true);
+      expect(alternatives.every(alt => alt.query.includes('usd<=5') && alt.query !== buildBaseQuery(mappings))).toBe(true);
       expect(alternatives.every((alternative) => alternative.query.includes('f:modern'))).toBe(true);
     });
   });
@@ -189,7 +160,7 @@ describe('Natural-Language Query Builder', () => {
       const parser = new NaturalLanguageParser();
       const mockClient = {
         searchCards: vi.fn(async ({ query }: { query: string }) => ({
-          total_cards: query.includes('usd<=10') ? 12 : 0,
+          total_cards: query.includes('usd<10') ? 12 : 0,
           data: [],
         })),
       };
@@ -208,12 +179,14 @@ describe('Natural-Language Query Builder', () => {
       });
 
       expect(result.query).toContain('f:modern');
-      expect(result.query).toContain('usd<=10');
+      expect(result.query).toContain('usd<5');
+      expect(result.alternatives[0].query).toContain('usd<10');
       expect(result.query).toContain('c:u');
       expect(result.query).toContain('(t:instant OR t:sorcery)');
-      expect(result.optimizations.some((optimization) => optimization.type === 'broadening')).toBe(true);
-      expect(result.testSummary).toEqual({ total_cards: 12, has_more: false });
-      expect(result.explanation).toContain('priced <=$5');
+      expect(result.alternatives[0].type).toBe('broadening');
+      expect(result.testSummary?.total_cards).toBe(0);
+      expect(result.alternatives[0].testSummary).toEqual({ total_cards: 12, has_more: false });
+      expect(result.explanation).toContain('priced <$5');
     });
 
     it('does not claim to narrow an overly broad already-constrained artifact search', async () => {
@@ -241,7 +214,7 @@ describe('Natural-Language Query Builder', () => {
       expect(result.query).toContain('t:artifact');
       expect(result.query).toContain('f:commander');
       expect(result.query).toContain('usd<=10');
-      expect(result.optimizations).toEqual([]);
+      expect(result.alternatives.every(alt => alt.type === 'optimization' && !alt.testSummary)).toBe(true);
       expect(result.testSummary).toEqual({ total_cards: 350, has_more: false });
       expect(result.explanation).toContain('artifact cards');
     });
@@ -266,7 +239,7 @@ describe('Natural-Language Query Builder', () => {
       });
 
       expect(mockClient.searchCards).not.toHaveBeenCalled();
-      expect(result.optimizations).toEqual([]);
+      expect(result.alternatives.every(alt => alt.type === 'optimization' && !alt.testSummary)).toBe(true);
       expect(result.testSummary).toBeUndefined();
       expect(result.query).toContain('f:modern');
     });
@@ -383,11 +356,11 @@ describe('Natural-Language Query Builder', () => {
 
       const selfMillResult = await builder.build(
         parser.parse('self mill cards'),
-        { optimize_for: 'precision', max_results: 20, test_query: false }
+        { optimize_for: 'precision', format: 'modern', max_results: 20, test_query: false }
       );
       const brainstormResult = await builder.build(
         parser.parse('cards named Brainstorm'),
-        { optimize_for: 'precision', max_results: 20, test_query: false }
+        { optimize_for: 'precision', format: 'modern', max_results: 20, test_query: false }
       );
 
       expect(selfMillResult.query).not.toContain('t:elf');

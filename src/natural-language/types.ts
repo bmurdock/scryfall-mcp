@@ -46,6 +46,8 @@ export interface ParsedQuery {
   confidence: number;
   ambiguities: Ambiguity[];
   context: QueryContext;
+  preferred?: ParsedQuery;
+  manaSymbols?: string;
 }
 
 // Color concept with detailed matching information
@@ -63,6 +65,7 @@ export interface ColorConcept {
 
 // Type concept for card types and supertypes
 export interface TypeConcept {
+  anyOf?: boolean;
   type?: string;             // "creature", "instant", etc.
   supertype?: string;        // "legendary", "basic", etc.
   function?: string;         // "counterspell", "removal", etc.
@@ -77,22 +80,25 @@ export interface SubtypeConcept {
   confidence: number;
 }
 
-// Keyword abilities
-export interface KeywordConcept {
-  keyword: string;           // "flying", "trample", "haste", etc.
+interface OracleConcept {
+  negation?: boolean;
+  choiceGroup?: number;
   confidence: number;
+}
+
+// Keyword abilities
+export interface KeywordConcept extends OracleConcept {
+  keyword: string;           // "flying", "trample", "haste", etc.
 }
 
 // Complex abilities
-export interface AbilityConcept {
+export interface AbilityConcept extends OracleConcept {
   ability: string;           // "enters the battlefield", "when dies", etc.
-  confidence: number;
 }
 
 // Game mechanics
-export interface MechanicConcept {
+export interface MechanicConcept extends OracleConcept {
   mechanic: string;          // "storm", "cascade", "flashback", etc.
-  confidence: number;
 }
 
 // Mana cost constraints
@@ -116,6 +122,9 @@ export interface StatConcept {
 
 // Price constraints
 export interface PriceConcept {
+  strictMin?: boolean;
+  strictMax?: boolean;
+  estimated?: boolean;
   max?: number;
   min?: number;
   currency: 'usd' | 'eur' | 'tix';
@@ -125,6 +134,8 @@ export interface PriceConcept {
 
 // Format constraints
 export interface FormatConcept {
+  anyOf?: boolean;
+  negation?: boolean;
   name: string;              // "standard", "modern", "commander", etc.
   confidence: number;
 }
@@ -219,14 +230,16 @@ export interface QueryContext {
 
 // Concept mapping for query building
 export interface ConceptMapping {
+  source?: 'text' | 'structured' | 'inferred' | 'default';
+  preference?: boolean;
   alternatives?: string[];
   operator: string;
   value: string;
   comparison?: '=' | '>' | '<' | '>=' | '<=' | '!=';
   negation?: boolean;
   conjunction?: boolean;
+  choiceGroup?: number;
   confidence: number;
-  priority: number; // For conflict resolution
 }
 
 // Build options for query generation
@@ -236,6 +249,7 @@ export interface BuildOptions {
   max_results?: number;
   price_budget?: PriceBudget;
   test_query?: boolean;
+  include_alternatives?: boolean;
 }
 
 // Price budget constraints
@@ -248,9 +262,8 @@ export interface PriceBudget {
 export interface BuildResult {
   query: string;
   explanation: string;
-  confidence: number;
+  preferenceWarning?: string;
   alternatives: AlternativeQuery[];
-  optimizations: QueryOptimization[];
   testSummary?: QueryTestSummary;
 }
 
@@ -261,17 +274,11 @@ export interface QueryTestSummary {
 
 // Alternative query suggestions
 export interface AlternativeQuery {
+  testSummary?: QueryTestSummary;
+  verificationFailed?: boolean;
   query: string;
   description: string;
-  type: 'format_restriction' | 'optimization' | 'concept_variation' | 'broadening' | 'narrowing';
-  confidence: number;
-}
-
-// Query optimization information
-export interface QueryOptimization {
-  type: 'broadening' | 'narrowing' | 'format_constraint' | 'price_constraint' | 'performance';
-  reason: string;
-  change: string;
+  type: 'optimization' | 'broadening' | 'narrowing';
 }
 
 // Query part for building

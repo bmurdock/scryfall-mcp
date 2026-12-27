@@ -6,6 +6,7 @@ import {
   RandomCardParamsSchema,
   SearchSetsParamsSchema,
   BuildQueryParamsSchema,
+  QUERY_FORMATS,
   ValidationError,
 } from "../types/mcp-types.js";
 import {
@@ -143,11 +144,11 @@ export function validateBuildQueryParams(params: unknown) {
       } else if (fieldPath === "natural_query" && firstError.code === "too_big") {
         message = "Natural query is too long. Please keep it under 500 characters.";
       } else if (fieldPath === "format" && firstError.code === "invalid_enum_value") {
-        message = `Invalid format. Valid formats are: standard, modern, legacy, vintage, commander, pioneer, brawl, pauper, penny, historic, alchemy.`;
+        message = `Invalid format. Valid formats are: ${QUERY_FORMATS.join(", ")}.`;
       } else if (fieldPath === "optimize_for" && firstError.code === "invalid_enum_value") {
         message = `Invalid optimization strategy. Valid options are: precision, recall, discovery, budget.`;
       } else if (fieldPath === "max_results") {
-        message = "Max results must be between 1 and 175.";
+        message = "Max results must be an integer between 1 and 175.";
       }
 
       throw new ValidationError(message, fieldPath);

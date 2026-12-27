@@ -1,181 +1,105 @@
 import { ScryfallClient } from '../../services/scryfall-client.js';
 import { mcpLogger } from '../../services/logger.js';
-import { BuildOptions, QueryOptimization, QueryTestSummary } from '../types.js';
-import { formatQueryToken } from './query-assembly.js';
+import { currentRequestSignal } from '../../services/request-context.js';
+import { AlternativeQuery, BuildOptions, ConceptMapping, QueryTestSummary } from '../types.js';
+import { buildBaseQuery } from './query-assembly.js';
 
-export interface TestedQuery {
-  query: string;
-  optimizations: QueryOptimization[];
-  testSummary?: QueryTestSummary;
+const relatedTypes = new Map([
+  ['creature', 'planeswalker'], ['instant', 'sorcery'], ['sorcery', 'instant'],
+  ['artifact', 'enchantment'], ['enchantment', 'artifact']
+]);
+
+function suggestion(operator: string, value: string, comparison?: ConceptMapping['comparison']): ConceptMapping {
+  return { operator, value, comparison, source: 'default', preference: true, confidence: 0 };
 }
 
-export function applyOptimization(query: string, strategy: string): string {
-  switch (strategy) {
-    case 'precision':
-      return optimizeForPrecision(query);
-    case 'recall':
-      return optimizeForRecall(query);
-    case 'discovery':
-      return optimizeForDiscovery(query);
-    case 'budget':
-      return optimizeForBudget(query);
-    default:
-      return query;
-  }
-}
+export function generateAlternatives(
+  primary: ConceptMapping[],
+  options: BuildOptions,
+  preferred: ConceptMapping[] | undefined,
+  count?: number
+): AlternativeQuery[] {
+  const candidates: AlternativeQuery[] = [];
+  const seen = new Set([buildBaseQuery(primary)]);
+  const add = (terms: ConceptMapping[], type: AlternativeQuery['type'], description: string) => {
+    const query = buildBaseQuery(terms);
+    if (!query || seen.has(query)) return;
+    seen.add(query);
+    candidates.push({ query, type, description });
+  };
+  const price = (m: ConceptMapping) => ['usd', 'eur', 'tix'].includes(m.operator);
+  const hasPrice = primary.some(price);
+  const hasFormat = primary.some(m => m.operator === 'f');
 
-function optimizeForPrecision(query: string): string {
-  let optimized = query;
-
-  if (!query.includes('f:')) {
-    optimized += ' (f:standard OR f:modern OR f:commander)';
-  }
-
-  const priceRegex = /\b(?:usd|eur|tix)(?::|[<>]=?|=)/;
-  if (!priceRegex.test(query)) {
-    optimized += ` ${formatQueryToken('usd', '50', '<=')}`;
-  }
-
-  return optimized;
-}
-
-function optimizeForRecall(query: string): string {
-  let optimized = query;
-
-  optimized = optimized.replace(/\bpow(?::)?>=(\d+)/, (match, value) => {
-    const newValue = Math.max(1, parseInt(value, 10) - 1);
-    return formatQueryToken('pow', String(newValue), '>=');
-  });
-
-  optimized = optimized.replace(/t:(\w+)(?!\w)/, (match, type) => {
-    const relatedTypes = getRelatedTypes(type);
-    if (relatedTypes.length > 0) {
-      return `(t:${type} OR t:${relatedTypes.join(' OR t:')})`;
-    }
-    return match;
-  });
-
-  return optimized;
-}
-
-function optimizeForDiscovery(query: string): string {
-  let optimized = query;
-  if (!query.includes('is:')) {
-    optimized += ' (is:unique OR is:reserved OR is:promo)';
-  }
-  return optimized;
-}
-
-function optimizeForBudget(query: string): string {
-  let optimized = query;
-  const budgetPriceRegex = /\b(?:usd|eur|tix)(?::|[<>]=?|=)/;
-  if (!budgetPriceRegex.test(query)) {
-    optimized += ` ${formatQueryToken('usd', '5', '<=')}`;
-  }
-  return optimized;
-}
-
-function getRelatedTypes(type: string): string[] {
-  const relatedMap = new Map([
-    ['creature', ['planeswalker']],
-    ['instant', ['sorcery']],
-    ['sorcery', ['instant']],
-    ['artifact', ['enchantment']],
-    ['enchantment', ['artifact']]
-  ]);
-
-  return relatedMap.get(type) || [];
-}
-
-export async function testAndAdjustQuery(
-  scryfallClient: ScryfallClient,
-  query: string,
-  options: BuildOptions
-): Promise<TestedQuery> {
-  try {
-    const optimizations: QueryOptimization[] = [];
-    let adjustedQuery = query;
-    let testSummary = await testQuery(scryfallClient, query);
-    const totalCards = testSummary.total_cards;
-
-    if (totalCards === 0) {
-      adjustedQuery = broadenQuery(query, options.price_budget);
-      if (adjustedQuery !== query) {
-        optimizations.push({
-          type: 'broadening',
-          reason: 'Original query returned no results',
-          change: `${query} → ${adjustedQuery}`
-        });
+  // Never rewrite a negative term, a structured restriction or a price with
+  // a same-currency structured ceiling. Preserve exact decimal amounts.
+  if (count === 0) {
+    const relaxed = primary.map(m => {
+      if (m.negation || m.source === 'structured') return m;
+      if (m.operator === 'cmc' && m.comparison === '=') return { ...m, comparison: '<=' as const };
+      if (m.operator === 'pow' && m.comparison === '>=' && Number(m.value) > 0) {
+        return { ...m, value: String(Number(m.value) - 1) };
       }
-    } else if (totalCards > (options.max_results || 20) * 10) {
-      adjustedQuery = narrowQuery(query);
-      if (adjustedQuery !== query) {
-        optimizations.push({
-          type: 'narrowing',
-          reason: `Original query returned ${totalCards} results`,
-          change: `${query} → ${adjustedQuery}`
-        });
+      if (price(m) && options.price_budget?.currency !== m.operator &&
+          (m.comparison === '<=' || m.comparison === '<') && Number(m.value) > 0) {
+        return { ...m, value: String(Number(m.value) * 2) };
       }
-    }
-
-    if (adjustedQuery !== query) {
-      try {
-        testSummary = await testQuery(scryfallClient, adjustedQuery);
-      } catch (error) {
-        mcpLogger.warn(
-          { operation: 'adjusted_query_test', error: error instanceof Error ? error.message : String(error) },
-          'Adjusted query testing failed'
-        );
-        return { query: adjustedQuery, optimizations };
-      }
-    }
-
-    return { query: adjustedQuery, optimizations, testSummary };
-  } catch (error) {
-    mcpLogger.warn(
-      { operation: 'query_test', error: error instanceof Error ? error.message : String(error) },
-      'Query testing failed'
-    );
-    return { query, optimizations: [] };
-  }
-}
-
-async function testQuery(client: ScryfallClient, query: string): Promise<QueryTestSummary> {
-  const result = await client.searchCards({ query, limit: 1 });
-  return { total_cards: result.total_cards ?? 0, has_more: result.has_more ?? false };
-}
-
-function broadenQuery(query: string, priceBudget?: BuildOptions['price_budget']): string {
-  let broadened = query;
-
-  broadened = broadened.replace(/\bcmc(?::)?=?(\d+)/, (_match, value) => {
-    return formatQueryToken('cmc', value, '<=');
-  });
-  broadened = broadened.replace(/\bpow(?::)?>=(\d+)/, (match, value) => {
-    const newValue = Math.max(1, parseInt(value, 10) - 1);
-    return formatQueryToken('pow', String(newValue), '>=');
-  });
-  if (priceBudget?.currency !== 'usd') {
-    broadened = broadened.replace(/\busd(?::)?<=(\d+)/, (match, value) => {
-      const newValue = parseInt(value, 10) * 2;
-      return formatQueryToken('usd', String(newValue), '<=');
+      return m;
     });
+    add(relaxed, 'broadening', 'Broader alternative after zero matches. Relaxes ' +
+      primary.filter((m, i) => m !== relaxed[i]).map(m => buildBaseQuery([m])).join(', '));
   }
+  if (count !== undefined && count > (options.max_results ?? 20) * 10) {
+    const filters = [];
+    if (!hasFormat) filters.push(suggestion('f', 'modern'));
+    if (!hasPrice) filters.push(suggestion('usd', '20', '<='));
+    add([...primary, ...filters], 'narrowing', 'Narrower alternative. Adds ' + buildBaseQuery(filters));
+  }
+  if (preferred) add(preferred, 'optimization', 'Alternative with requested or inferred preferences');
 
-  return broadened;
+  const strategies = new Set([options.optimize_for, 'recall', 'budget', 'discovery', 'precision']);
+  for (const strategy of strategies) {
+    if (strategy === 'recall') {
+      const type = primary.find(m => m.operator === 't' && !m.negation && relatedTypes.has(m.value));
+      if (type) {
+        const related = relatedTypes.get(type.value)!;
+        if (!primary.some(m => m.operator === 't' && m.value === related)) {
+          const expanded = primary.flatMap(m => {
+            if (m !== type) return [m];
+            return m.conjunction ? [{ ...m, alternatives: [m.value, related] }] : [m, { ...m, value: related }];
+          });
+          add(expanded,
+            'optimization', 'Broader alternative. Allows ' + related + ' in place of ' + type.value);
+        }
+      }
+    } else if (strategy === 'budget' && !hasPrice) {
+      add([...primary, suggestion('usd', '5', '<=')], 'optimization', 'Narrower budget alternative. Adds a $5 ceiling');
+    } else if (strategy === 'discovery') {
+      add([...primary, ...['unique', 'reserved', 'promo'].map(v => suggestion('is', v))],
+        'optimization', 'Narrower discovery alternative. Requires unique, reserved or promotional cards');
+    } else if (strategy === 'precision' && !hasFormat) {
+      add([...primary, ...['standard', 'modern', 'commander'].map(v => suggestion('f', v))],
+        'optimization', 'Narrower alternative. Limits legality to Standard, Modern or Commander');
+    }
+  }
+  return candidates.slice(0, 3);
 }
 
-function narrowQuery(query: string): string {
-  let narrowed = query;
-
-  if (!query.includes('f:')) {
-    narrowed += ' f:modern';
+export async function verifyQuery(
+  client: ScryfallClient, query: string, alternative = false
+): Promise<QueryTestSummary | undefined> {
+  const signal = currentRequestSignal();
+  signal?.throwIfAborted();
+  try {
+    const result = await client.searchCards({ query, limit: 1 });
+    signal?.throwIfAborted();
+    return { total_cards: result.total_cards ?? result.data.length, has_more: result.has_more ?? false };
+  } catch (error) {
+    signal?.throwIfAborted();
+    mcpLogger.warn(
+      { operation: alternative ? 'adjusted_query_test' : 'query_test', error: error instanceof Error ? error.message : String(error) },
+      alternative ? 'Adjusted query testing failed' : 'Query testing failed'
+    );
+    return undefined;
   }
-
-  const narrowPriceRegex = /\b(?:usd|eur|tix)(?::|[<>]=?|=)/;
-  if (!narrowPriceRegex.test(query)) {
-    narrowed += ` ${formatQueryToken('usd', '20', '<=')}`;
-  }
-
-  return narrowed;
 }
