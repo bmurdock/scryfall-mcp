@@ -3,7 +3,7 @@ import { FindSynergisticCardsTool } from "../src/tools/find-synergistic-cards.js
 import { buildSynergyQueries } from "../src/tools/find-synergistic-cards/query-builder.js";
 import { formatResultsWithSynergyExplanations } from "../src/tools/find-synergistic-cards/result-formatter.js";
 import { RateLimitError, ScryfallAPIError } from "../src/types/mcp-types.js";
-import type { SynergyCard } from "../src/tools/find-synergistic-cards/types.js";
+import type { SynergyCard, SynergyQuery } from "../src/tools/find-synergistic-cards/types.js";
 import type { ScryfallCard } from "../src/types/scryfall-api.js";
 
 function createCard(
@@ -95,6 +95,16 @@ function makeCard(overrides: Partial<ScryfallCard>): ScryfallCard {
 }
 
 describe("buildSynergyQueries", () => {
+  it("renders semantic patterns as Oracle regular expressions and ordinary symbols as literals", () => {
+    const queries = buildSynergyQueries(makeCard({
+      oracle_text: "Sacrifice a creature. Mill three cards. Put a +1/+1 counter on target creature.",
+    }), { focus_card: "Card FOCUS", include_lands: true, arena_only: false });
+    expect(queries).toContain('ci:c o:/whenever.*is sacrificed/');
+    expect(queries).toContain('ci:c o:/graveyard.*battlefield/');
+    expect(queries).toContain('ci:c o:"+1/+1 counter"');
+    expect(queries.some(q => q.includes('.*') && q.includes('o:"'))).toBe(false);
+  });
+
   it("builds Sanar-style fallback queries from oracle text and creature types", () => {
     const params = {
       focus_card: "Sanar, Unfinished Genius",
@@ -180,13 +190,115 @@ describe("buildSynergyQueries", () => {
 });
 
 describe("FindSynergisticCardsTool", () => {
+  it("searches the requested theme before a fuzzy card match can fill the limit", async () => {
+    const focus = makeCard({ name: "Treasure Mage", type_line: "Creature — Human Wizard", color_identity: ["U"] });
+    const searchCards = vi.fn(async ({ query }: { query: string }) => ({
+      data: [createCard(query.includes('o:"Treasure"') ? "treasure-maker" : "unrelated-wizard")],
+    }));
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({ focus_card: "Treasure", synergy_type: "theme", limit: 1 });
+    expect(searchCards).toHaveBeenCalledTimes(1);
+    expect(searchCards.mock.calls[0][0].query).toContain('o:"Treasure"');
+    expect(result.content[0].text).toContain("Card TREASURE-MAKER");
+    expect(result.content[0].text).toContain("Thematic Support");
+    expect(result.content[0].text).not.toContain("UNRELATED-WIZARD");
+  });
+
+  it("keeps partial theme hits even if unrelated Wizards would outrank them", async () => {
+    const focus = makeCard({ name: "Treasure Mage", type_line: "Creature — Human Wizard" });
+    const searchCards = vi.fn(async ({ query }: { query: string }) => ({
+      data: query.includes("t:wizard")
+        ? [createCard("wizard-one"), createCard("wizard-two")]
+        : [createCard("treasure-maker")],
+    }));
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({ focus_card: "Treasure", synergy_type: "theme", limit: 2 });
+    expect(result.content[0].text).toContain("Card TREASURE-MAKER");
+    expect(result.content[0].text).not.toContain("Card WIZARD");
+  });
+
+  it("keeps Oracle-derived candidates as a fallback when the theme has no hits", async () => {
+    const focus = makeCard({ name: "Treasure Mage", type_line: "Creature — Human Wizard" });
+    const searchCards = vi.fn(async ({ query }: { query: string }) => ({
+      data: query.includes("t:wizard") ? [createCard("wizard")] : [],
+    }));
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({ focus_card: "Treasure", synergy_type: "theme", limit: 1 });
+    expect(searchCards.mock.calls[0][0].query).toContain('o:"Treasure"');
+    expect(result.content[0].text).toContain("Card WIZARD");
+  });
+
+  it("preserves a separate fallback budget when a theme fills the primary query cap", async () => {
+    const focus = makeCard({ name: "Treasure Mage", type_line: "Creature — Human Wizard" });
+    const searchCards = vi.fn(async ({ query }: { query: string }) => ({
+      data: query.endsWith("t:wizard") ? [createCard("wizard")] : [],
+    }));
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({
+      focus_card: "artifact token graveyard counter", synergy_type: "theme", limit: 1,
+    });
+    expect(result.content[0].text).toContain("Card WIZARD");
+    expect(searchCards).toHaveBeenCalledTimes(16);
+    expect(searchCards.mock.calls[15][0].query).toMatch(/t:wizard$/);
+  });
+
+  it("counts only eligible logical cards toward the limit and stops as soon as it is met", async () => {
+    const focus = makeCard({ name: "Focus", oracle_text: "Flying, trample, haste" });
+    const searchCards = vi.fn()
+      .mockResolvedValueOnce({ data: [
+        createCard("variant", undefined, { name: "Translated Focus", oracle_id: focus.oracle_id, games: ["arena"] }),
+        createCard("a", undefined, { games: ["arena"] }),
+        createCard("a2", undefined, { oracle_id: "a-oracle", games: ["arena"] }),
+        createCard("paper", undefined, { games: ["paper"], oracle_id: "b-oracle" }),
+      ] })
+      .mockResolvedValueOnce({ data: [createCard("b", undefined, { games: ["arena"] })] });
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({ focus_card: "Focus", limit: 2, arena_only: true });
+    expect(searchCards).toHaveBeenCalledTimes(2);
+    expect(result.content[0].text).toContain("Card A");
+    expect(result.content[0].text).toContain("Card B");
+    expect(result.content[0].text).not.toMatch(/Translated Focus|Card A2|Card PAPER/);
+  });
+
+  it("falls back when all primary theme results are ineligible and keeps looking past rejected hits", async () => {
+    const offColor = createCard("red", undefined, { color_identity: ["R"] });
+    const searchCards = vi.fn(async ({ query }: { query: string }) => ({
+      data: query.endsWith("o:create") ? [createCard("valid")] : [offColor],
+    }));
+    const tool = new FindSynergisticCardsTool({
+      getCard: vi.fn().mockRejectedValue(new ScryfallAPIError("not found", 404)),
+      searchCards,
+    } as never);
+    const result = await tool.execute({ focus_card: "token", color_identity: "U", limit: 1 });
+    expect(result.content[0].text).toContain("Card VALID");
+    expect(result.content[0].text).toContain("Filtered 1 cards");
+    expect(result.content[0].text).not.toContain("Card RED");
+  });
+
+  it.each([
+    ["Thematic Support", "Thematic support card", null],
+    ["Mechanical Synergies", "Mechanical synergy match", makeCard({ type_line: "Creature", oracle_text: "Flying" })],
+  ] as const)("attributes the first hit to %s", async (heading, explanation, focus) => {
+    const tool = new FindSynergisticCardsTool({
+      getCard: focus ? vi.fn().mockResolvedValue(focus) : vi.fn().mockRejectedValue(new ScryfallAPIError("not found", 404)),
+      searchCards: async () => ({ data: [createCard("first")] }),
+    } as never);
+    const result = await tool.execute({ focus_card: focus?.name ?? "artifact token", limit: 1 });
+    expect(result.content[0].text).toContain(heading);
+    expect(result.content[0].text).toContain(explanation);
+    expect(result.content[0].text).not.toContain("Strategic Synergies");
+  });
+
   it("deduplicates and caps query candidates before execution", () => {
     const tool = new FindSynergisticCardsTool({} as never);
     const prioritizeQueries = (tool as unknown as {
-      prioritizeQueries: (queries: string[], maxQueries: number) => string[];
+      prioritizeQueries: (queries: SynergyQuery[], maxQueries: number) => SynergyQuery[];
     }).prioritizeQueries.bind(tool);
 
-    expect(prioritizeQueries([" q:a ", "q:a", "q:b", "q:c"], 2)).toEqual(["q:a", "q:b"]);
+    expect(prioritizeQueries([
+      { query: " q:a ", layer: "semantic" }, { query: "q:a", layer: "exact" },
+      { query: "q:b", layer: "exact" }, { query: "q:c", layer: "thematic" },
+    ], 2)).toEqual([{ query: "q:a", layer: "semantic" }, { query: "q:b", layer: "exact" }]);
   });
 
   it("uses a larger first-query budget because synergy searches are serialized", () => {

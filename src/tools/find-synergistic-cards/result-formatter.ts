@@ -162,32 +162,3 @@ export function prioritizeResultsByLayer(results: SynergyCard[]): SynergyCard[] 
     return (a.edhrec_rank || 999999) - (b.edhrec_rank || 999999);
   });
 }
-
-export function filterAndDeduplicateResults(
-  results: SynergyCard[],
-  focusCard: ScryfallCard | null,
-  focusCardName: string
-): SynergyCard[] {
-  const seen = new Set<string>();
-  const filtered: SynergyCard[] = [];
-  const focusCardNameLower = focusCardName.toLowerCase();
-
-  for (const card of results) {
-    if (seen.has(card.id)) {
-      continue;
-    }
-    seen.add(card.id);
-
-    if (focusCard && card.id === focusCard.id) {
-      continue;
-    }
-
-    if (card.name.toLowerCase() === focusCardNameLower) {
-      continue;
-    }
-
-    filtered.push(card);
-  }
-
-  return filtered;
-}
