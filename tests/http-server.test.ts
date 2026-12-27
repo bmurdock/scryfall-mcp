@@ -1,5 +1,5 @@
 import { expectLog } from "./helpers/expected-logs.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Server } from "node:http";
@@ -31,8 +31,10 @@ describe("HTTP transport entrypoint", () => {
   });
 
   afterEach(async () => {
-    if (closeRuntime) {
-      await closeRuntime();
+    try {
+      await closeRuntime?.();
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -323,9 +325,11 @@ describe("HTTP transport entrypoint", () => {
     });
   });
 
-  it("expires idle HTTP MCP sessions", async () => {
+  async function listenWithIdleCleanup() {
     await closeRuntime?.();
-
+    // Keep real socket I/O and client timeouts. Only age sessions once the
+    // handshake or the in-flight operation has reached the intended state.
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     const runtime = createHttpAppServer({
       host: "127.0.0.1",
       port: 0,
@@ -342,7 +346,11 @@ describe("HTTP transport entrypoint", () => {
     const address = server.address() as AddressInfo;
     const config = runtime.config as HttpServerConfig;
     baseUrl = new URL(`http://127.0.0.1:${address.port}${config.mcpPath}`);
+    return runtime.appServer;
+  }
 
+  it("expires idle HTTP MCP sessions", async () => {
+    await listenWithIdleCleanup();
     const initialize = await fetch(baseUrl, {
       method: "POST",
       headers: {
@@ -367,7 +375,7 @@ describe("HTTP transport entrypoint", () => {
     expect(sessionId).toBeTruthy();
     await initialize.text();
 
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    vi.advanceTimersByTime(100);
 
     const afterIdle = await fetch(baseUrl, {
       method: "POST",
@@ -441,17 +449,8 @@ describe("HTTP transport entrypoint", () => {
   });
 
   it("keeps an active tool request alive through idle cleanup, then expires it after completion", async () => {
-    await closeRuntime?.();
-
-    const runtime = createHttpAppServer({
-      host: "127.0.0.1",
-      port: 0,
-      sessionIdleMs: 5,
-      sessionCleanupIntervalMs: 5,
-    });
-    server = runtime.server;
-    closeRuntime = runtime.close;
-    const tools = (runtime.appServer as unknown as {
+    const appServer = await listenWithIdleCleanup();
+    const tools = (appServer as unknown as {
       tools: Map<string, { execute: (args: unknown) => Promise<{ content: Array<{ type: string; text: string }> }> }>;
     }).tools;
     const tool = tools.get("suggest_mana_base");
@@ -467,13 +466,6 @@ describe("HTTP transport entrypoint", () => {
       return { content: [{ type: "text", text: "finished" }] };
     };
 
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address() as AddressInfo;
-    const config = runtime.config as HttpServerConfig;
-    baseUrl = new URL(`http://127.0.0.1:${address.port}${config.mcpPath}`);
-
     const client = new Client({ name: "active-tool-idle-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(baseUrl);
     try {
@@ -485,11 +477,12 @@ describe("HTTP transport entrypoint", () => {
       void toolRequest.catch(() => undefined);
       await started;
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      vi.advanceTimersByTime(100);
+      await expect(client.ping()).resolves.toEqual({});
       finish();
       await expect(toolRequest).resolves.toMatchObject({ content: [{ type: "text", text: "finished" }] });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      vi.advanceTimersByTime(100);
       const afterIdle = await fetch(baseUrl, {
         method: "POST",
         headers: {
@@ -509,17 +502,8 @@ describe("HTTP transport entrypoint", () => {
   });
 
   it("keeps an active bulk resource read alive through idle cleanup", async () => {
-    await closeRuntime?.();
-
-    const runtime = createHttpAppServer({
-      host: "127.0.0.1",
-      port: 0,
-      sessionIdleMs: 50,
-      sessionCleanupIntervalMs: 5,
-    });
-    server = runtime.server;
-    closeRuntime = runtime.close;
-    const resources = (runtime.appServer as unknown as {
+    const appServer = await listenWithIdleCleanup();
+    const resources = (appServer as unknown as {
       resources: Map<string, { getData: () => Promise<string> }>;
     }).resources;
     const bulkResource = resources.get("card-database://bulk");
@@ -535,13 +519,6 @@ describe("HTTP transport entrypoint", () => {
       return "finished";
     };
 
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address() as AddressInfo;
-    const config = runtime.config as HttpServerConfig;
-    baseUrl = new URL(`http://127.0.0.1:${address.port}${config.mcpPath}`);
-
     const client = new Client({ name: "active-resource-idle-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(baseUrl);
     try {
@@ -550,7 +527,8 @@ describe("HTTP transport entrypoint", () => {
       void read.catch(() => undefined);
       await started;
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      vi.advanceTimersByTime(100);
+      await expect(client.ping()).resolves.toEqual({});
       finish();
       await expect(read).resolves.toMatchObject({ contents: [{ text: "finished" }] });
     } finally {

@@ -2,9 +2,11 @@
  * @fileoverview Concept Extractor for Natural Language Query Building
  * 
  * This module maps parsed natural language concepts to Scryfall operators
- * and values, handling conflict resolution and priority management.
+ * and values, preserving the origin and authority of each constraint.
  */
 
+import { choiceKey, clauses, NUMERIC_OPERATORS } from './query-builder/query-assembly.js';
+import { ValidationError } from '../types/mcp-types.js';
 import { 
   ParsedQuery, 
   ConceptMapping, 
@@ -27,6 +29,10 @@ export class ConceptExtractor {
    * Extract all concept mappings from a parsed query
    */
   extractMappings(parsed: ParsedQuery): ConceptMapping[] {
+    return this.resolveConflicts(this.collectMappings(parsed).filter(m => !m.preference));
+  }
+
+  collectMappings(parsed: ParsedQuery): ConceptMapping[] {
     const mappings: ConceptMapping[] = [];
     
     // Map each concept type to Scryfall operators
@@ -37,31 +43,39 @@ export class ConceptExtractor {
       value: subtype.subtype,
       conjunction: true,
       confidence: subtype.confidence,
-      priority: 8,
     })));
-    mappings.push(...this.mapArchetypes(parsed.archetypes));
+    if (parsed.manaSymbols) {
+      mappings.push({ operator: 'mana', value: parsed.manaSymbols, comparison: '=', confidence: 1 });
+    }
+    mappings.push(...this.mapArchetypes(parsed.archetypes).map(m => ({
+      ...m, source: 'inferred' as const, preference: true
+    })));
     mappings.push(...this.mapPrices(parsed.priceConstraints));
     mappings.push(...this.mapFormats(parsed.formats));
     mappings.push(...this.mapKeywords(parsed.keywords));
     mappings.push(...parsed.abilities.map(ability => ({
       operator: 'o',
       value: ability.ability,
-      conjunction: true,
+      negation: ability.negation,
+      conjunction: ability.choiceGroup === undefined,
+      choiceGroup: ability.choiceGroup,
       confidence: ability.confidence,
-      priority: 6,
     })));
     mappings.push(...parsed.mechanics.map(mechanic => ({
       operator: 'o',
       value: mechanic.mechanic,
-      conjunction: true,
+      negation: mechanic.negation,
+      conjunction: mechanic.choiceGroup === undefined,
+      choiceGroup: mechanic.choiceGroup,
       confidence: mechanic.confidence,
-      priority: 6,
     })));
     mappings.push(...this.mapManaCost(parsed.manaCost));
     mappings.push(...this.mapPowerToughness(parsed.powerToughness));
     
-    // Resolve conflicts and return final mappings
-    return this.resolveConflicts(mappings);
+    if (parsed.preferred) {
+      mappings.push(...this.collectMappings(parsed.preferred).map(m => ({ ...m, preference: true })));
+    }
+    return mappings.map(m => ({ source: 'text', ...m }));
   }
   
   /**
@@ -74,14 +88,13 @@ export class ConceptExtractor {
       if (colorConcept.anyOf) {
         mappings.push({ operator: 'c', value: colorConcept.colors.join(''),
           alternatives: colorConcept.colors, negation: colorConcept.negation,
-          confidence: colorConcept.confidence, priority: 10 });
+          confidence: colorConcept.confidence });
       } else if (colorConcept.colorless) {
         mappings.push({
           operator: 'c',
           value: 'c',
           negation: colorConcept.negation,
           confidence: colorConcept.confidence,
-          priority: 10
         });
       } else if (colorConcept.multicolor) {
         mappings.push({
@@ -89,7 +102,6 @@ export class ConceptExtractor {
           value: 'm',
           negation: colorConcept.negation,
           confidence: colorConcept.confidence,
-          priority: 9
         });
       } else if (colorConcept.colors.length > 0) {
         const value = colorConcept.colors.join('');
@@ -103,7 +115,6 @@ export class ConceptExtractor {
           comparison,
           negation: colorConcept.negation,
           confidence: colorConcept.confidence,
-          priority: 10
         });
       }
     }
@@ -126,9 +137,8 @@ export class ConceptExtractor {
             operator: 't',
             value: negatedType ? type.slice(3) : type,
             negation: negatedType,
-            conjunction: alternatives.length === 1,
+            conjunction: !typeConcept.anyOf && alternatives.length === 1,
             confidence: typeConcept.confidence,
-            priority: 8
           });
         }
       }
@@ -139,7 +149,6 @@ export class ConceptExtractor {
           value: typeConcept.supertype,
           conjunction: true,
           confidence: typeConcept.confidence,
-          priority: 8
         });
       }
 
@@ -148,7 +157,6 @@ export class ConceptExtractor {
           operator: 'function',
           value: typeConcept.function,
           confidence: typeConcept.confidence,
-          priority: 8,
         });
       }
     }
@@ -173,14 +181,12 @@ export class ConceptExtractor {
           value: min.toString(),
           comparison: '>=',
           confidence: archetype.confidence * 0.8,
-          priority: 6
         });
         mappings.push({
           operator: 'cmc',
           value: max.toString(),
           comparison: '<=',
           confidence: archetype.confidence * 0.8,
-          priority: 6
         });
       }
       
@@ -191,7 +197,6 @@ export class ConceptExtractor {
           value: constraints.powerMin.toString(),
           comparison: '>=',
           confidence: archetype.confidence * 0.7,
-          priority: 5
         });
       }
       
@@ -202,7 +207,6 @@ export class ConceptExtractor {
             operator: 'o',
             value: keyword,
             confidence: archetype.confidence * 0.6,
-            priority: 4
           });
         }
       }
@@ -214,7 +218,6 @@ export class ConceptExtractor {
             operator: 'function',
             value: func,
             confidence: archetype.confidence * 0.8,
-            priority: 7
           });
         }
       }
@@ -226,7 +229,6 @@ export class ConceptExtractor {
             operator: 't',
             value: type,
             confidence: archetype.confidence * 0.9,
-            priority: 8
           });
         }
       }
@@ -249,9 +251,9 @@ export class ConceptExtractor {
         mappings.push({
           operator: currencyOperator,
           value: price.max.toString(),
-          comparison: '<=',
+          comparison: price.strictMax ? '<' : '<=',
+          source: price.estimated ? 'inferred' : 'text',
           confidence: price.confidence,
-          priority: 8
         });
       }
       
@@ -259,9 +261,9 @@ export class ConceptExtractor {
         mappings.push({
           operator: currencyOperator,
           value: price.min.toString(),
-          comparison: '>=',
+          comparison: price.strictMin ? '>' : '>=',
+          source: price.estimated ? 'inferred' : 'text',
           confidence: price.confidence,
-          priority: 8
         });
       }
     }
@@ -279,8 +281,9 @@ export class ConceptExtractor {
       mappings.push({
         operator: 'f',
         value: format.name,
+        negation: format.negation,
+        conjunction: !format.anyOf,
         confidence: format.confidence,
-        priority: 9
       });
     }
     
@@ -297,9 +300,10 @@ export class ConceptExtractor {
       mappings.push({
         operator: 'o',
         value: keyword.keyword,
-        conjunction: true,
+        negation: keyword.negation,
+        conjunction: keyword.choiceGroup === undefined,
+        choiceGroup: keyword.choiceGroup,
         confidence: keyword.confidence,
-        priority: 5
       });
     }
     
@@ -319,7 +323,6 @@ export class ConceptExtractor {
           value: manaCost.exact.toString(),
           comparison: '=',
           confidence: manaCost.confidence,
-          priority: 7
         });
       }
       
@@ -329,7 +332,6 @@ export class ConceptExtractor {
           value: manaCost.min.toString(),
           comparison: manaCost.comparison === '>' ? '>' : '>=',
           confidence: manaCost.confidence,
-          priority: 7
         });
       }
       
@@ -339,7 +341,6 @@ export class ConceptExtractor {
           value: manaCost.max.toString(),
           comparison: manaCost.comparison === '<' ? '<' : '<=',
           confidence: manaCost.confidence,
-          priority: 7
         });
       }
     }
@@ -362,7 +363,6 @@ export class ConceptExtractor {
           value: stat.exact.toString(),
           comparison: '=',
           confidence: stat.confidence,
-          priority: 6
         });
       }
       
@@ -372,7 +372,6 @@ export class ConceptExtractor {
           value: stat.min.toString(),
           comparison: stat.comparison === '>' ? '>' : '>=',
           confidence: stat.confidence,
-          priority: 6
         });
       }
       
@@ -382,7 +381,6 @@ export class ConceptExtractor {
           value: stat.max.toString(),
           comparison: stat.comparison === '<' ? '<' : '<=',
           confidence: stat.confidence,
-          priority: 6
         });
       }
     }
@@ -394,112 +392,84 @@ export class ConceptExtractor {
    * Resolve conflicts between mappings
    */
   resolveConflicts(mappings: ConceptMapping[]): ConceptMapping[] {
-    // Group by operator
     const grouped = new Map<string, ConceptMapping[]>();
     for (const mapping of mappings) {
-      const key = mapping.operator;
-      if (!grouped.has(key)) {
-        grouped.set(key, []);
-      }
-      grouped.get(key)!.push(mapping);
+      const group = grouped.get(mapping.operator) ?? [];
+      group.push(mapping);
+      grouped.set(mapping.operator, group);
     }
-    
-    const resolved: ConceptMapping[] = [];
-    
-    for (const [operator, operatorMappings] of grouped) {
-      if (operatorMappings.length === 1) {
-        resolved.push(operatorMappings[0]);
-        continue;
+    const cost = grouped.get('mana')?.[0].value;
+    if (cost && grouped.has('cmc') && !cost.includes('X')) {
+      const manaValue = Number(cost.match(/^\d+/)?.[0] ?? 0) + cost.replace(/^\d+/, '').length;
+      // Check consistency without adding an implied mana-value filter.
+      resolveBounds('cmc', [...grouped.get('cmc')!, {
+        operator: 'cmc', value: String(manaValue), comparison: '=', confidence: 1
+      }]);
+    }
+    return [...grouped].flatMap(([operator, group]) => {
+      if (NUMERIC_OPERATORS.has(operator)) {
+        return resolveBounds(operator, group);
       }
-      
-      // Resolve conflicts based on priority and confidence
-      const sorted = operatorMappings.sort((a, b) => {
-        const priorityDiff = b.priority - a.priority;
-        if (priorityDiff !== 0) return priorityDiff;
-        return b.confidence - a.confidence;
-      });
-      
-      // Special conflict resolution rules
       if (operator === 'c') {
-        resolved.push(...this.resolveColorConflicts(sorted));
-      } else if (operator === 'cmc') {
-        resolved.push(...this.resolveCmcConflicts(sorted));
-      } else if (['usd', 'eur', 'tix'].includes(operator)) {
-        resolved.push(...this.resolvePriceConflicts(sorted));
-      } else if (operator === 't' || operator === 'o') {
-        const unique = new Map<string, ConceptMapping>();
-        for (const mapping of sorted) {
-          const key = `${mapping.negation ? '-' : ''}${mapping.conjunction ? '&' : ''}${mapping.value}`;
-          if (!unique.has(key)) {
-            unique.set(key, mapping);
-          }
+        const excluded = group.filter(m => m.negation && !m.alternatives);
+        const positives = group.filter(m => !m.negation && !m.alternatives);
+        const conflicts = positives.some(m => excluded.some(n =>
+          n.comparison === '=' ? m.comparison === '=' && n.value === m.value
+            : [...n.value].every(c => m.value.includes(c))
+        ));
+        if (conflicts ||
+            (positives.some(m => m.value === 'c') && positives.some(m => m.value !== 'c'))) {
+          throw new ValidationError('Conflicting color requirements. Check required and excluded colors.');
         }
-        resolved.push(...unique.values());
-      } else {
-        // Default: take highest priority/confidence
-        resolved.push(sorted[0]);
       }
-    }
-    
-    return resolved;
+      const unique = new Map<string, ConceptMapping>();
+      for (const m of group) {
+        const choice = !m.negation && !m.conjunction ? choiceKey(m) : undefined;
+        const key = JSON.stringify([m.value, !!m.negation, m.comparison, !!m.conjunction, m.alternatives, choice]);
+        if (!unique.has(key)) unique.set(key, m);
+      }
+      const values = [...unique.values()];
+      if (!['f', 't', 'o'].includes(operator)) return values;
+      const excluded = values.filter(m => m.negation);
+      const required = values.filter(m => !m.negation && m.conjunction);
+      const choices = clauses(values.filter(m => !m.negation && !m.conjunction));
+      const forbidden = (m: ConceptMapping) => excluded.some(n => n.value === m.value);
+      if (required.some(forbidden) || choices.some(group => group.every(forbidden))) {
+        if (operator === 'o') {
+          throw new ValidationError('Conflicting Oracle terms. Remove the required or excluded occurrence.');
+        }
+        const name = operator === 't' ? 'type' : 'format';
+        throw new ValidationError('Conflicting ' + name + ' requirements. Check required and excluded ' + name + 's.');
+      }
+      const remaining = choices.flatMap(group => group.some(c => required.some(m => c.value === m.value))
+        ? [] : group.filter(m => !forbidden(m)));
+      return [...remaining, ...required, ...excluded];
+    });
   }
-  
-  /**
-   * Resolve color conflicts
-   */
-  private resolveColorConflicts(mappings: ConceptMapping[]): ConceptMapping[] {
-    const constraints = mappings.filter(mapping => mapping.negation || ['m', 'c'].includes(mapping.value));
-    if (constraints.length > 0) {
-      const remaining = mappings.filter(mapping => !constraints.includes(mapping));
-      return [...constraints, ...(remaining.length ? this.resolveColorConflicts(remaining) : [])];
-    }
-    const alternatives = mappings.filter(mapping => mapping.alternatives);
-    if (alternatives.length > 0) {
-      const remaining = mappings.filter(mapping => !mapping.alternatives);
-      return [...alternatives, ...(remaining.length ? this.resolveColorConflicts(remaining) : [])];
-    }
-    const hasExact = mappings.some(m => m.comparison === '=');
-    const hasInclusive = mappings.some(m => m.comparison === '>=');
-    
-    if (hasExact && hasInclusive) {
-      // Exact takes precedence
-      return mappings.filter(m => m.comparison === '=');
-    }
-    
-    // Return highest confidence mapping
-    return [mappings[0]];
+}
+
+function resolveBounds(operator: string, group: ConceptMapping[]): ConceptMapping[] {
+  // A numeric user constraint supersedes a qualitative budget estimate.
+  const explicit = group.filter(m => m.source !== 'inferred');
+  const bounds = explicit.length ? explicit : group;
+  let lower: ConceptMapping | undefined;
+  let upper: ConceptMapping | undefined;
+  for (const m of bounds) {
+    const value = Number(m.value);
+    if (!Number.isFinite(value)) throw new ValidationError('Use a finite number for ' + operator);
+    if (m.comparison !== '<' && m.comparison !== '<=' &&
+        (!lower || value > Number(lower.value) || (value === Number(lower.value) && m.comparison === '>'))) lower = m;
+    if (m.comparison !== '>' && m.comparison !== '>=' &&
+        (!upper || value < Number(upper.value) || (value === Number(upper.value) && m.comparison === '<'))) upper = m;
   }
-  
-  /**
-   * Resolve CMC conflicts by creating ranges
-   */
-  private resolveCmcConflicts(mappings: ConceptMapping[]): ConceptMapping[] {
-    const minMappings = mappings.filter(m => m.comparison === '>=');
-    const maxMappings = mappings.filter(m => m.comparison === '<=');
-    const exactMappings = mappings.filter(m => !m.comparison || m.comparison === '=');
-    
-    if (exactMappings.length > 0) {
-      // Exact value takes precedence
-      return [exactMappings[0]];
+  if (lower && upper) {
+    const min = Number(lower.value);
+    const max = Number(upper.value);
+    if (min > max || (min === max && (lower.comparison === '>' || upper.comparison === '<'))) {
+      const field = new Map([['cmc', 'mana value'], ['pow', 'power'], ['tou', 'toughness']]).get(operator) ?? operator;
+      throw new ValidationError('Conflicting ' + field + ' bounds. Specify overlapping values.');
     }
-    
-    const result: ConceptMapping[] = [];
-    
-    if (minMappings.length > 0) {
-      result.push(minMappings[0]);
-    }
-    
-    if (maxMappings.length > 0) {
-      result.push(maxMappings[0]);
-    }
-    
-    return result;
+    if (min === max) return [{ ...lower, comparison: '=' }];
   }
-  
-  /**
-   * Resolve price conflicts by creating ranges
-   */
-  private resolvePriceConflicts(mappings: ConceptMapping[]): ConceptMapping[] {
-    return this.resolveCmcConflicts(mappings); // Same logic as CMC
-  }
+  return [lower, upper].filter((m): m is ConceptMapping => m !== undefined);
 }

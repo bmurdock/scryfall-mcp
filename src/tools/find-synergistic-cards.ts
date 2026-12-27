@@ -1,23 +1,24 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { validateCount } from '../utils/validators.js';
 import { RateLimitError, ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
 import { MagicFormat, ScryfallCard } from '../types/scryfall-api.js';
+import { isSameLogicalCard } from '../utils/card-identity.js';
 import { normalizeLowercaseString, normalizeTrimmedString } from '../utils/input-normalization.js';
 import {
   buildBaseQuery,
-  buildSynergyQueries,
+  buildSynergyCandidates,
   getFallbackQueries,
   normalizeColorIdentity,
   resolveColorIdentityConstraint
 } from './find-synergistic-cards/query-builder.js';
 import {
-  filterAndDeduplicateResults,
   formatResultsWithSynergyExplanations,
   prioritizeResultsByLayer
 } from './find-synergistic-cards/result-formatter.js';
 import {
   FindSynergisticCardsInput,
   SynergyCard,
-  SynergyLayer
+  SynergyQuery
 } from './find-synergistic-cards/types.js';
 
 const MAX_PRIMARY_QUERY_CANDIDATES = 15;
@@ -74,7 +75,7 @@ export class FindSynergisticCardsTool {
         description: 'Include synergistic lands'
       },
       limit: {
-        type: 'number',
+        type: 'integer',
         default: 15,
         minimum: 1,
         maximum: 50,
@@ -147,10 +148,7 @@ export class FindSynergisticCardsTool {
       throw new ValidationError('Include lands must be a boolean');
     }
 
-    const limit = params.limit || 15;
-    if (typeof limit !== 'number' || limit < 1 || limit > 50) {
-      throw new ValidationError('Limit must be a number between 1 and 50');
-    }
+    const limit = validateCount(params.limit, 'Limit', this.inputSchema.properties.limit);
 
     const arenaOnly = params.arena_only ?? false;
     if (typeof arenaOnly !== 'boolean') {
@@ -187,45 +185,35 @@ export class FindSynergisticCardsTool {
       }
 
       // Build synergy search queries
-      const queries = this.prioritizeQueries(
-        buildSynergyQueries(focusCard, params),
+      const candidates = buildSynergyCandidates(focusCard, params);
+      const primaryQueries = this.prioritizeQueries(
+        candidates.filter(candidate => !candidate.fallback),
         MAX_PRIMARY_QUERY_CANDIDATES
       );
 
       // Execute searches with multi-layered strategy
+      const filteredPrintings = new Set<string>();
       const primarySearch = await this.searchQueries(
-        queries,
-        params.limit,
-        index => this.getPrimaryLayer(index)
+        primaryQueries, params, focusCard, filteredPrintings
       );
-      const allResults = [...primarySearch.results];
+      const allResults = primarySearch.results;
       let failedSearches = primarySearch.failedSearches;
 
-      // If no results and theme-based, try broader searches
-      if (allResults.length === 0 && !focusCard) {
-        const fallbackBaseQuery = buildBaseQuery(params);
-        const fallbackQueries = this.prioritizeQueries(
-          getFallbackQueries(params.focus_card, fallbackBaseQuery),
-          MAX_FALLBACK_QUERY_CANDIDATES
-        );
+      // A long theme must not consume its own fallback budget.
+      if (allResults.length === 0) {
+        const fallbackCandidates: SynergyQuery[] = focusCard
+          ? candidates.filter(candidate => candidate.fallback)
+          : getFallbackQueries(params.focus_card, buildBaseQuery(params)).map(query => ({ query, layer: 'thematic' }));
+        const fallbackQueries = this.prioritizeQueries(fallbackCandidates, MAX_FALLBACK_QUERY_CANDIDATES);
         const fallbackSearch = await this.searchQueries(
-          fallbackQueries,
-          params.limit,
-          () => 'thematic',
-          1
+          fallbackQueries, params, focusCard, filteredPrintings
         );
         allResults.push(...fallbackSearch.results);
         failedSearches += fallbackSearch.failedSearches;
       }
 
-      // Remove duplicates and filter results with layered prioritization
-      const uniqueResults = filterAndDeduplicateResults(allResults, focusCard, params.focus_card);
-      const resultConstraints = this.getResultConstraints(params, focusCard);
-      const constrainedResults = uniqueResults.filter(card => this.matchesResultConstraints(card, resultConstraints));
-      const filteredResultCount = uniqueResults.length - constrainedResults.length;
-
       // Prioritize results by synergy layer (semantic > exact > thematic)
-      const prioritizedResults = prioritizeResultsByLayer(constrainedResults);
+      const prioritizedResults = prioritizeResultsByLayer(allResults);
 
       // Limit results
       const finalResults = prioritizedResults.slice(0, params.limit);
@@ -257,8 +245,8 @@ export class FindSynergisticCardsTool {
         responseText += `\n\n⚠️ Some Scryfall searches failed (${failedSearches}). Results shown are partial.`;
       }
 
-      if (filteredResultCount > 0) {
-        responseText += `\n\nFiltered ${filteredResultCount} cards that did not match legality, Arena, or color-identity constraints.`;
+      if (filteredPrintings.size > 0) {
+        responseText += `\n\nFiltered ${filteredPrintings.size} cards that did not match legality, Arena, or color-identity constraints.`;
       }
 
       return {
@@ -322,42 +310,37 @@ export class FindSynergisticCardsTool {
     }
   }
 
-  private prioritizeQueries(queries: string[], maxQueries: number): string[] {
-    return Array.from(new Set(queries.map(query => query.trim()).filter(Boolean))).slice(0, maxQueries);
-  }
-
-  private getPrimaryLayer(index: number): SynergyLayer {
-    if (index < 10) {
-      return 'semantic';
+  private prioritizeQueries(queries: SynergyQuery[], maxQueries: number): SynergyQuery[] {
+    const unique = new Map<string, SynergyQuery>();
+    for (const candidate of queries) {
+      const query = candidate.query.trim();
+      if (query && !unique.has(query)) unique.set(query, { ...candidate, query });
+      if (unique.size >= maxQueries) break;
     }
-
-    if (index < 20) {
-      return 'exact';
-    }
-
-    return 'thematic';
+    return [...unique.values()];
   }
 
   private async searchQueries(
-    queries: string[],
-    targetUniqueResults: number,
-    getLayer: (index: number) => SynergyLayer,
-    stopAfterUniqueResults = targetUniqueResults
+    queries: SynergyQuery[],
+    params: ValidatedSynergyParams,
+    focusCard: ScryfallCard | null,
+    filteredPrintings: Set<string>
   ): Promise<{ results: SynergyCard[]; failedSearches: number }> {
     const allResults: SynergyCard[] = [];
-    const uniqueResultIds = new Set<string>();
+    const constraints = this.getResultConstraints(params, focusCard);
+    const focusName = params.focus_card.toLowerCase();
     let failedSearches = 0;
 
-    for (const [index, query] of queries.entries()) {
-      if (uniqueResultIds.size >= stopAfterUniqueResults) {
+    for (const [index, { query, layer }] of queries.entries()) {
+      if (allResults.length >= params.limit) {
         break;
       }
 
       try {
         const perQueryLimit = this.getPerQueryLimit(
           index,
-          targetUniqueResults,
-          uniqueResultIds.size
+          params.limit,
+          allResults.length
         );
         const results = await this.scryfallClient.searchCards({
           query,
@@ -365,13 +348,18 @@ export class FindSynergisticCardsTool {
           order: 'edhrec'
         });
 
-        const layer = getLayer(index);
         for (const card of results.data) {
-          if (uniqueResultIds.has(card.id)) {
+          if ((focusCard && isSameLogicalCard(card, focusCard)) || card.name.toLowerCase() === focusName) {
             continue;
           }
+          // An ineligible printing must not mask a later eligible printing
+          // of the same card. Count only cards that can actually be returned.
+          if (!this.matchesResultConstraints(card, constraints)) {
+            filteredPrintings.add(card.id);
+            continue;
+          }
+          if (allResults.some(result => isSameLogicalCard(result, card))) continue;
 
-          uniqueResultIds.add(card.id);
           allResults.push({
             ...card,
             _synergy_layer: layer,

@@ -1,4 +1,5 @@
 import { defaultDeckSize } from '../utils/deck-size.js';
+import { validateCount } from '../utils/validators.js';
 import { ValidationError } from '../types/mcp-types.js';
 import { formatManaBaseResponse } from './suggest-mana-base/formatter.js';
 import {
@@ -33,7 +34,7 @@ export class SuggestManaBaseTool {
         description: 'Color requirements (e.g., "WU", "RBG", "WUBRG")'
       },
       deck_size: {
-        type: 'number',
+        type: 'integer',
         minimum: 40,
         maximum: 250,
         description: 'Total deck size. Defaults to 100 for Commander and Brawl and 60 for other formats.'
@@ -111,10 +112,9 @@ export class SuggestManaBaseTool {
     }
 
     const format = typeof normalizedFormat === 'string' ? normalizedFormat : undefined;
-    const deckSize = params.deck_size ?? defaultDeckSize(format);
-    if (typeof deckSize !== 'number' || deckSize < 40 || deckSize > 250) {
-      throw new ValidationError('Deck size must be between 40 and 250');
-    }
+    const deckSize = validateCount(params.deck_size, 'Deck size', {
+      ...this.inputSchema.properties.deck_size, default: defaultDeckSize(format),
+    });
 
     if (params.average_cmc !== undefined) {
       if (typeof params.average_cmc !== 'number' || params.average_cmc < 0 || params.average_cmc > 10) {

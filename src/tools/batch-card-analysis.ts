@@ -1,5 +1,5 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
-import { ValidationError, BatchCardAnalysisParams } from '../types/mcp-types.js';
+import { RateLimitError, ValidationError, BatchCardAnalysisParams } from '../types/mcp-types.js';
 import { MagicFormat } from '../types/scryfall-api.js';
 import { normalizeLowercaseString, normalizeStringArray } from '../utils/input-normalization.js';
 import {
@@ -155,6 +155,13 @@ export class BatchCardAnalysisTool {
         ]
       };
     } catch (error) {
+      if (error instanceof RateLimitError) {
+        const retry = error.retryAfter !== undefined ? ` Retry after ${error.retryAfter}s.` : '';
+        return {
+          content: [{ type: 'text', text: `${error.message}.${retry} No batch analysis was produced.` }],
+          isError: true
+        };
+      }
       if (error instanceof ValidationError) {
         return {
           content: [

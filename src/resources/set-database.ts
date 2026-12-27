@@ -11,6 +11,7 @@ type SetSnapshotMetadata = {
 };
 
 type CachedSetData = ScryfallSet[] | { data: ScryfallSet[] };
+type RetainedSetSnapshot = { data: ScryfallSet[]; updatedAt: string };
 
 const SET_DATA_KEY = CacheService.createSetKey();
 const SET_PAYLOAD_KEY = CacheService.createSetKey('serialized');
@@ -46,6 +47,9 @@ export class SetDatabaseResource {
     try {
       const now = Date.now();
       const cachedPayload = this.cache.getWithStats<string>(SET_PAYLOAD_KEY);
+      const retained = cachedPayload ? null : this.cache.get<RetainedSetSnapshot>(SET_STALE_DATA_KEY);
+      // Re-serializing an evicted view must not renew its source data or retry deadline.
+      const previous = () => cachedPayload ?? (retained && this.serializeSetPayload(retained.data, retained.updatedAt));
 
       if (now >= this.nextUpdateCheckAt) {
         this.lastUpdateCheck = now;
@@ -58,12 +62,13 @@ export class SetDatabaseResource {
             return payload;
           } catch (error) {
             this.nextUpdateCheckAt = Date.now() + this.refreshFailureRetryInterval;
-            if (cachedPayload) {
+            const fallback = previous();
+            if (fallback) {
               mcpLogger.warn(
                 { operation: 'set_snapshot_refresh', error },
                 'Serving stale set snapshot after refresh failure'
               );
-              return cachedPayload;
+              return fallback;
             }
 
             throw error;
@@ -73,11 +78,11 @@ export class SetDatabaseResource {
         this.nextUpdateCheckAt = now + this.updateCheckInterval;
       }
 
-      if (cachedPayload) {
-        return cachedPayload;
-      }
+      const fallback = previous();
+      if (fallback) return fallback;
 
-      const sets = await this.getSetDataModel();
+      // Both retained forms were evicted. Only a fresh fetch can date a new snapshot.
+      const sets = await this.getSetDataModel(true);
       return this.storeSerializedSnapshot(sets);
 
     } catch (error) {
@@ -166,7 +171,7 @@ export class SetDatabaseResource {
     } satisfies SetSnapshotMetadata, SET_STALE_RETENTION_MS);
     this.cache.set(
       SET_STALE_DATA_KEY,
-      { data: sets } satisfies Exclude<CachedSetData, ScryfallSet[]>,
+      { data: sets, updatedAt } satisfies RetainedSetSnapshot,
       SET_STALE_RETENTION_MS
     );
     this.cache.set(SET_LAST_UPDATE_KEY, updatedAt, this.updateCheckInterval);
@@ -206,7 +211,11 @@ export class SetDatabaseResource {
       filters_applied: filters
     });
 
-    this.cache.setWithType(cacheKey, payload, 'set_data', { sizeBytes: payload.length * 2 });
+    // A derived view cannot outlive its model. If the fetch fell back to
+    // retained data, also bound this view by the refresh retry interval.
+    const ttl = this.cache.getTTL(SET_DATA_KEY) ??
+      Math.min(this.cache.getTTL(SET_STALE_DATA_KEY) ?? 0, this.refreshFailureRetryInterval);
+    if (ttl > 0) this.cache.set(cacheKey, payload, ttl, { sizeBytes: payload.length * 2 });
     return payload;
   }
 

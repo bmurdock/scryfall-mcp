@@ -59,14 +59,19 @@ export class BuildDeckPrompt {
       // Validate and fetch card
       validateCardIdentifier(cardIdentifier);
       const card = await this.scryfallClient.getCard({ identifier: cardIdentifier });
-      const formattedCard = formatCard(card);
 
-      // Check format legality
-      const formatLegality = formattedCard.legalities[format.toLowerCase()];
+      // The display formatter intentionally omits banned and not_legal statuses.
+      const formatLegality = card.legalities && Object.hasOwn(card.legalities, format)
+        ? card.legalities[format as keyof typeof card.legalities]
+        : undefined;
+      if (!formatLegality) {
+        throw new ValidationError(`No legality information for ${format} on card "${card.name}". Check the format name.`);
+      }
       if (formatLegality !== 'legal' && formatLegality !== 'restricted') {
-        throw new ValidationError(`Card "${formattedCard.name}" is not legal in ${format} format (status: ${formatLegality})`);
+        throw new ValidationError(`Card "${card.name}" is not legal in ${format} format (status: ${formatLegality})`);
       }
 
+      const formattedCard = formatCard(card);
       const deckSize = defaultDeckSize(format);
       const hasCommander = ['commander', 'brawl', 'standardbrawl'].includes(format);
 

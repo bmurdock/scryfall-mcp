@@ -4,6 +4,9 @@ import { ScryfallClient } from '../src/services/scryfall-client.js';
 import { RateLimiter } from '../src/services/rate-limiter.js';
 import { withRequestSignal } from '../src/services/request-context.js';
 import { fetchCardMapWithDiagnostics } from '../src/tools/batch-card-analysis/fetcher.js';
+import { BatchCardAnalysisTool } from '../src/tools/batch-card-analysis.js';
+import { AnalyzeDeckCompositionTool } from '../src/tools/analyze-deck-composition.js';
+import { expectLog } from './helpers/expected-logs.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createConfiguredServer } from '../src/server.js';
@@ -19,6 +22,66 @@ function clientFixture() {
 }
 
 describe('request cancellation', () => {
+  it.each([false, true])('returns immediately on a batch 429 and respects other consumers (shared: %s)', async shared => {
+    vi.useFakeTimers();
+    const { client, limiter } = clientFixture();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('throttled', { status: 429, headers: { 'retry-after': '120' } }))
+      .mockResolvedValue(new Response(JSON.stringify({ id: 'second' })));
+    vi.stubGlobal('fetch', fetchMock);
+    expectLog('warn', 'Rate limit exceeded');
+    const completed = vi.fn();
+    const batch = new BatchCardAnalysisTool(client).execute({
+      card_list: ['first', 'second', 'third', 'fourth'], analysis_type: 'prices',
+    }).then(completed);
+    const other = shared ? client.getCard({ identifier: 'second' }).catch(error => error) : undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(completed).toHaveBeenCalledWith(expect.objectContaining({
+        isError: true, content: [{ type: 'text', text: expect.stringContaining('Retry after 120s') }],
+      }));
+      expect(limiter.getStatus().queueLength).toBe(0);
+      expect(limiter.getStatus().nextAllowedRequestTime).toBeGreaterThan(Date.now() + 119_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(121_000);
+      if (shared) await expect(other).resolves.toMatchObject({ id: 'second' });
+      expect(fetchMock).toHaveBeenCalledTimes(shared ? 2 : 1);
+    } finally {
+      limiter.reset();
+      await batch;
+    }
+  });
+
+  it('also stops queued deck lookups when a fuzzy fallback is throttled', async () => {
+    vi.useFakeTimers();
+    const { client, limiter } = clientFixture();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (new URL(url).searchParams.has('exact')) {
+        return Response.json({ code: 'not_found' }, { status: 404 });
+      }
+      return new Response('throttled', { status: 429, headers: { 'retry-after': '120' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    for (let i = 0; i < 4; i++) expectLog('error', 'Scryfall API error', { status: 404 });
+    expectLog('warn', 'Rate limit exceeded', { status: 429 });
+    const completed = vi.fn();
+    const deck = new AnalyzeDeckCompositionTool(client).execute({
+      deck_list: '1 First\n1 Second\n1 Third\n1 Fourth',
+    }).then(completed);
+    try {
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(completed).toHaveBeenCalledWith(expect.objectContaining({
+        isError: true, content: [{ type: 'text', text: expect.stringContaining('Retry after 120s') }],
+      }));
+      expect(limiter.getStatus().queueLength).toBe(0);
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+    } finally {
+      limiter.reset();
+      await deck;
+    }
+  });
+
   it('propagates MCP cancellation to the active upstream fetch', async () => {
     const { sdkServer, appServer } = await createConfiguredServer();
     const client = new Client({ name: 'cancel-test', version: '1' });
@@ -60,7 +123,7 @@ describe('request cancellation', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(['card', 'search'] as const)('keeps a shared %s request alive for its remaining caller', async kind => {
+  it.each(['card', 'search', 'overlapping search'] as const)('keeps a shared %s request alive for its remaining caller', async kind => {
     const { client, limiter } = clientFixture();
     let complete!: (response: Response) => void;
     let upstreamSignal: AbortSignal | undefined;
@@ -70,12 +133,12 @@ describe('request cancellation', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const controller = new AbortController();
-    const lookup = () => kind === 'card'
+    const lookup = (limit = 1) => kind === 'card'
       ? client.getCard({ identifier: 'shared' })
-      : client.searchCards({ query: 'shared', limit: 1 });
+      : client.searchCards({ query: 'shared', limit });
     const first = withRequestSignal(controller.signal, lookup);
     const firstResult = first.catch(error => error);
-    const second = lookup();
+    const second = lookup(kind === 'overlapping search' ? 20 : 1);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     controller.abort();
     expect((await firstResult).name).toBe('AbortError');

@@ -26,6 +26,12 @@ export interface SynergyParams {
 
 export type SynergyLayer = 'semantic' | 'exact' | 'thematic';
 
+export interface SynergyQuery {
+  query: string;
+  layer: SynergyLayer;
+  fallback?: boolean;
+}
+
 export type SynergyCard = ScryfallCard & {
   _synergy_layer?: SynergyLayer;
   _synergy_query?: string;

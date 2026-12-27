@@ -247,6 +247,69 @@ describe("SetDatabaseResource", () => {
     }
   });
 
+  it("preserves stale model age and retry time when the serialized snapshot was evicted", async () => {
+    vi.useFakeTimers();
+    const getSets = vi.fn()
+      .mockResolvedValueOnce([createSet({ code: "old" })])
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce([createSet({ code: "new" })]);
+    const resource = new SetDatabaseResource({ getSets } as never, cache);
+    try {
+      const original = await resource.getData();
+      const staleKey = CacheService.createSetKey("stale");
+      cache.delete(CacheService.createSetKey("serialized"));
+      vi.advanceTimersByTime(8 * 24 * 60 * 60 * 1000);
+      const remaining = cache.getTTL(staleKey);
+      expectLog("warn", "Serving stale set snapshot after refresh failure");
+      await expect(resource.getData()).resolves.toBe(original);
+      await expect(resource.getData()).resolves.toBe(original);
+      expect(cache.getTTL(staleKey)).toBe(remaining);
+      expect(getSets).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(300_000);
+      expect(JSON.parse(await resource.getData()).data[0].code).toBe("new");
+      expect(getSets).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes at the weekly deadline instead of waiting a second week", async () => {
+    vi.useFakeTimers();
+    const getSets = vi.fn()
+      .mockResolvedValueOnce([createSet({ code: "old" })])
+      .mockResolvedValueOnce([createSet({ code: "new" })]);
+    const resource = new SetDatabaseResource({ getSets } as never, cache);
+    try {
+      await resource.getData();
+      vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000);
+      expect(JSON.parse(await resource.getData()).data[0].code).toBe("new");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not give a filtered view of a stale model a fresh week", async () => {
+    vi.useFakeTimers();
+    const getSets = vi.fn()
+      .mockResolvedValueOnce([createSet({ code: "old" })])
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce([createSet({ code: "new" })]);
+    const resource = new SetDatabaseResource({ getSets } as never, cache);
+    try {
+      await resource.getData();
+      vi.advanceTimersByTime(8 * 24 * 60 * 60 * 1000);
+      expectLog("warn", "Serving stale set model after refresh failure");
+      const read = async () => JSON.parse(await resource.getFilteredSets({})).data[0].code;
+      expect(await read()).toBe("old");
+      expect(await read()).toBe("old");
+      expect(getSets).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(300_000);
+      expect(await read()).toBe("new");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("preserves the current snapshot when force refresh fails", async () => {
     const sets = [createSet({ id: "current-id", code: "cur", name: "Current Set" })];
     const getSets = vi.fn()

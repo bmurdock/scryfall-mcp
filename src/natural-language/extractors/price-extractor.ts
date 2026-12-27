@@ -14,38 +14,41 @@ import { PriceConcept } from '../types.js';
 export class PricePatternEngine {
   private readonly patterns = [
     // Under patterns
-    { regex: /under\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.95 },
-    { regex: /less\s+than\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.93 },
-    { regex: /below\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.90 },
-    { regex: /[$€]?(\d+(?:\.\d{2})?)\s*or\s*less/i, type: 'max', confidence: 0.92 },
-    { regex: /[$€]?(\d+(?:\.\d{2})?)\s*and\s*under/i, type: 'max', confidence: 0.90 },
-    { regex: /[$€]?(\d+(?:\.\d{2})?)\s*max/i, type: 'max', confidence: 0.88 },
-    { regex: /maximum\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.87 },
-    
-    // Budget patterns
-    { regex: /budget.*?[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.85 },
-    { regex: /cheap.*?[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.80 },
-    { regex: /affordable.*?[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.82 },
-    { regex: /inexpensive.*?[$€]?(\d+(?:\.\d{2})?)/i, type: 'max', confidence: 0.78 },
+    { regex: /(?:at most|no more than)\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'max', confidence: 0.95 },
+    { regex: /(?:at least|no less than)\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'min', confidence: 0.95 },
+    { regex: /under\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'max', confidence: 0.95 },
+    { regex: /less\s+than\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'max', confidence: 0.93 },
+    { regex: /below\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'max', confidence: 0.90 },
+    { regex: /[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*or\s*less/i, type: 'max', confidence: 0.92 },
+    { regex: /[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*and\s*under(?!\s*[$€\d])/i, type: 'max', confidence: 0.90 },
+    { regex: /[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*max/i, type: 'max', confidence: 0.88 },
+    { regex: /maximum\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'max', confidence: 0.87 },
     
     // Over patterns
-    { regex: /over\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'min', confidence: 0.95 },
-    { regex: /more\s+than\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'min', confidence: 0.93 },
-    { regex: /above\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'min', confidence: 0.90 },
-    { regex: /[$€]?(\d+(?:\.\d{2})?)\s*or\s*more/i, type: 'min', confidence: 0.92 },
-    { regex: /[$€]?(\d+(?:\.\d{2})?)\s*and\s*up/i, type: 'min', confidence: 0.88 },
-    { regex: /minimum\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'min', confidence: 0.87 },
+    { regex: /over\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'min', confidence: 0.95 },
+    { regex: /more\s+than\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'min', confidence: 0.93 },
+    { regex: /above\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'min', confidence: 0.90 },
+    { regex: /[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*or\s*more/i, type: 'min', confidence: 0.92 },
+    { regex: /[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*and\s*up/i, type: 'min', confidence: 0.88 },
+    { regex: /minimum\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'min', confidence: 0.87 },
     
     // Range patterns
-    { regex: /between\s*[$€]?(\d+(?:\.\d{2})?)\s*(?:and|to|-)\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'range', confidence: 0.88 },
-    { regex: /[$€]?(\d+(?:\.\d{2})?)\s*(?:-|to)\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'range', confidence: 0.85 },
-    { regex: /from\s*[$€]?(\d+(?:\.\d{2})?)\s*to\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'range', confidence: 0.87 },
+    { regex: /between\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*(?:and|to|-)\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'range', confidence: 0.88 },
+    { regex: /[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*(?:-|to)\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'range', confidence: 0.85 },
+    { regex: /from\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)\s*to\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'range', confidence: 0.87 },
     
     // Exact patterns
-    { regex: /exactly\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'exact', confidence: 0.90 },
-    { regex: /costs\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'exact', confidence: 0.85 },
-    { regex: /priced\s*at\s*[$€]?(\d+(?:\.\d{2})?)/i, type: 'exact', confidence: 0.83 },
+    { regex: /exactly\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'exact', confidence: 0.90 },
+    { regex: /costs\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'exact', confidence: 0.85 },
+    { regex: /priced\s*at\s*[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'exact', confidence: 0.83 },
     
+    // A bare budget amount is a ceiling only if no explicit price phrase
+    // above already owns that amount (e.g. "budget creatures over $5").
+    { regex: /\bbudget\b.*?[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'budget_amount', confidence: 0.85 },
+    { regex: /\bcheap\b.*?[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'budget_amount', confidence: 0.80 },
+    { regex: /\baffordable\b.*?[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'budget_amount', confidence: 0.82 },
+    { regex: /\binexpensive\b.*?[$€]?(\d+(?:\.\d+)?)(?!\d|\.\d)/i, type: 'budget_amount', confidence: 0.78 },
+
     // Special budget terms
     { regex: /\bbudget\b/i, type: 'budget_general', confidence: 0.70 },
     { regex: /\bcheap\b/i, type: 'budget_general', confidence: 0.65 },
@@ -62,21 +65,32 @@ export class PricePatternEngine {
   extract(text: string): PriceConcept[] {
     const concepts: PriceConcept[] = [];
     const defaults: PriceConcept[] = [];
+    const explicit: { start: number; end: number }[] = [];
     
     for (const pattern of this.patterns) {
       for (const match of text.matchAll(new RegExp(pattern.regex.source, 'gi'))) {
         if (!pattern.type.endsWith('_general') && !this.hasMonetaryContext(text, match)) {
           continue;
         }
+        if (/\bno\s+$/.test(text.slice(0, match.index)) && /^(?:more|less) than/.test(match[0])) continue;
+        const end = match.index + match[0].length;
+        if (pattern.type === 'budget_amount') {
+          const start = end - match[1].length;
+          if (explicit.some(span => span.start <= start && start < span.end)) continue;
+        } else if (!pattern.type.endsWith('_general')) {
+          explicit.push({ start: match.index, end });
+        }
         const concept: PriceConcept = {
           currency: 'usd', // Default to USD
           confidence: pattern.confidence
         };
         
-        if (pattern.type === 'max') {
+        if (pattern.type === 'max' || pattern.type === 'budget_amount') {
           concept.max = parseFloat(match[1]);
+          concept.strictMax = /^(?:under|less than|below)/i.test(match[0]);
         } else if (pattern.type === 'min') {
           concept.min = parseFloat(match[1]);
+          concept.strictMin = /^(?:over|more than|above)/i.test(match[0]);
         } else if (pattern.type === 'range') {
           const first = parseFloat(match[1]);
           const second = parseFloat(match[2]);
@@ -85,9 +99,11 @@ export class PricePatternEngine {
         } else if (pattern.type === 'exact') {
           concept.min = concept.max = parseFloat(match[1]);
         } else if (pattern.type === 'budget_general') {
+          concept.estimated = true;
           concept.max = 10; // Default budget threshold
           concept.condition = 'budget';
         } else if (pattern.type === 'expensive_general') {
+          concept.estimated = true;
           concept.min = 50; // Default expensive threshold
           concept.condition = 'premium';
         }
@@ -113,7 +129,7 @@ export class PricePatternEngine {
     if (/[$€]/.test(match[0])) return true;
     const index = match.index ?? 0;
     const suffix = text.slice(index + match[0].length);
-    if (/^\s*[$€]/.test(suffix)) return true;
+    if (/^\s*[$€](?!\d)/.test(suffix)) return true;
     if (/^\s*(?:usd|dollars?|eur|euros?|tix|tickets?)\b/i.test(suffix)) return true;
     if (/^\s*(?:(?:-\s*)?(?:mana|power|toughness|cmc)\b|\/\s*\d)/i.test(suffix)) return false;
 
@@ -130,7 +146,7 @@ export class PricePatternEngine {
    */
   private detectCurrency(text: string, position: number): 'usd' | 'eur' | 'tix' {
     const symbol = text.slice(0, position).match(/([$€])\s*$/)?.[1] ??
-      text.slice(position).match(/^\d+(?:\.\d+)?\s*([$€])/)?.[1];
+      text.slice(position).match(/^\d+(?:\.\d+)?\s*([$€])(?!\d)/)?.[1];
     if (symbol) return symbol === '€' ? 'eur' : 'usd';
     const suffix = text.slice(position).match(/^\d+(?:\.\d+)?\s*(usd|dollars?|eur|euros?|tix|tickets?)\b/i)?.[1].toLowerCase();
     if (suffix) {
@@ -206,9 +222,13 @@ export class PricePatternEngine {
    * Merge two price concepts with the same currency
    */
   private mergePriceConcepts(a: PriceConcept, b: PriceConcept): PriceConcept {
+    const min = this.mergeMinValues(a.min, b.min);
+    const max = this.mergeMaxValues(a.max, b.max);
     return {
-      min: this.mergeMinValues(a.min, b.min),
-      max: this.mergeMaxValues(a.max, b.max),
+      min, max,
+      strictMin: [a, b].some(p => p.min === min && p.strictMin),
+      strictMax: [a, b].some(p => p.max === max && p.strictMax),
+      estimated: a.estimated && b.estimated,
       currency: a.currency,
       condition: a.condition || b.condition,
       confidence: Math.max(a.confidence, b.confidence)

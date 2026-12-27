@@ -6,14 +6,12 @@
  * search syntax.
  */
 
+import { ValidationError } from '../types/mcp-types.js';
 import { 
   ParsedQuery, 
   QueryContext, 
   Ambiguity,
   ColorConcept,
-  KeywordConcept,
-  AbilityConcept,
-  MechanicConcept,
   ManaCostConcept,
   StatConcept
 } from './types.js';
@@ -22,7 +20,11 @@ import { ArchetypePatternEngine } from './extractors/archetype-extractor.js';
 import { PricePatternEngine } from './extractors/price-extractor.js';
 import { TypePatternEngine } from './extractors/type-extractor.js';
 import { FormatPatternEngine } from './extractors/format-extractor.js';
-import { containsWholePhrase } from './text-matching.js';
+
+const MANA_VALUE_SUBJECT = '(?:cmc|mana cost|mana value|costs?)';
+const NUMERIC_SUBJECT = new RegExp(
+  '\\b(?:power|toughness|price[ds]?|budget|cheap|affordable|inexpensive|' + MANA_VALUE_SUBJECT + ')(?=\\s|\\d)', 'iu'
+);
 
 type ExtractedConcepts = Omit<ParsedQuery, 'confidence' | 'ambiguities' | 'context'>;
 type SupplementalConcepts = Pick<
@@ -48,14 +50,18 @@ export class NaturalLanguageParser {
    * Parse natural language query into structured concepts
    */
   parse(naturalQuery: string, context?: QueryContext): ParsedQuery {
-    // Preprocess text
-    const cleanedText = this.preprocessText(naturalQuery);
-    
-    // Extract all concepts
+    // A clearly marked trailing preference is separate from mandatory text.
+    const parts = naturalQuery.split(/\b(?:preferably|ideally|prefer)\b/i);
+    if (parts.length > 2 || (parts[1] && /\b(?:must|required|but)\b/i.test(parts[1]))) {
+      throw new ValidationError('Separate required filters from a single trailing “preferably …” clause.');
+    }
+    const preferred = parts[1] ? this.parse(parts[1]) : undefined;
+    const { text, manaSymbols } = this.extractSpecificCost(parts[0]);
+    const cleanedText = this.preprocessText(text);
     const colors = this.colorEngine.extract(cleanedText);
     const types = this.typeEngine.extract(cleanedText);
     const subtypes = this.typeEngine.extractSubtypes(cleanedText);
-    const archetypes = this.archetypeEngine.extract(cleanedText);
+    const archetypes = this.archetypeEngine.extract(cleanedText.replace(/\bmana value\b/g, ' '));
     const priceConstraints = this.priceEngine.extract(cleanedText);
     const formats = this.formatEngine.extract(cleanedText);
     const supplementalConcepts = this.extractSupplementalConcepts(cleanedText);
@@ -75,18 +81,52 @@ export class NaturalLanguageParser {
     
     return {
       ...resolved,
-      confidence: this.calculateOverallConfidence(resolved),
+      preferred,
+      manaSymbols,
+      confidence: Math.max(manaSymbols ? 0.8 : 0, this.calculateOverallConfidence(resolved)),
       ambiguities: this.detectAmbiguities(resolved),
       context: context || {}
     };
   }
   
+  // Mask symbol costs before punctuation removal or numeric value extraction.
+  private extractSpecificCost(input: string) {
+    if (/\b(?:mana cost|costs?)\s+(?:(?:of|is|exactly)\s+)?[\d{wubrgcsx}]+\//i.test(input)) {
+      throw new ValidationError('Use search_cards for hybrid or complex mana costs.');
+    }
+    const costs: string[] = [];
+    const text = input.replace(
+      /\b(?:mana cost|costs?)\s+(?:(?:of|is|exactly)\s+)?((?:\{(?:\d+|[wubrgcsx])\}\s*)+|\d*[wubrgcsx]+\b|\d+\b)/gi,
+      (match: string, cost: string, index: number) => {
+        // Check for a second cost before masking the first one. A bare number
+        // alone still belongs to the numeric mana-value parser.
+        const rest = input.slice(index + match.length).trimStart();
+        const alternative = /^(?:,\s*)?or\s+(?:(?:mana cost|costs?)\s+)?(?:\d|\{|[wubrgcsx]+\b)/i;
+        // After a comma, distinguish another cost from a separate stat such as 3/3.
+        const costList = /^,\s*(?:\d*[wubrgcsx]+\b|\{|\d+\s*(?:,|or\b))/i;
+        if (alternative.test(rest) || costList.test(rest)) {
+          throw new ValidationError('Specify one mana cost or use search_cards for an explicit OR.');
+        }
+        if (/^\d+$/.test(cost)) return match;
+        costs.push(cost.replace(/[{}\s]/g, '').toUpperCase());
+        return ' ';
+      }
+    );
+    if (new Set(costs).size > 1 || /\b(?:mana cost|costs?)\s+(?:of\s+)?\{/i.test(text) || (costs.length && /[{}]/.test(text))) {
+      throw new ValidationError('Specify one simple mana cost such as {2}{U}{U}, or use search_cards for complex symbols.');
+    }
+    return { text, manaSymbols: costs[0] };
+  }
+
   /**
    * Preprocess text for better pattern matching
    */
   private preprocessText(text: string): string {
     return text
       .toLowerCase()
+      // Join spaced price prefixes before removing commas. A trailing symbol
+      // in "5€, 3/3" belongs to the price, even without the comma.
+      .replace(/([$€])\s+(?=\d+\b(?!\/))/g, '$1')
       .replace(/[^\w\s$€./-]/g, ' ') // Preserve currency symbols and power/toughness shorthand.
       .replace(/\s+/g, ' ')        // Normalize whitespace
       .trim();
@@ -99,9 +139,7 @@ export class NaturalLanguageParser {
    */
   private extractSupplementalConcepts(text: string): SupplementalConcepts {
     return {
-      keywords: this.extractKeywords(text),
-      abilities: this.extractAbilities(text),
-      mechanics: this.extractMechanics(text),
+      ...this.extractOracleTerms(text),
       manaCost: this.extractManaCost(text),
       powerToughness: this.extractPowerToughness(text),
     };
@@ -126,34 +164,37 @@ export class NaturalLanguageParser {
     };
   }
   
-  /**
-   * Extract directly named evergreen and common keyword abilities.
-   */
-  private extractKeywords(text: string): KeywordConcept[] {
+  // Scan the fixed vocabulary together so "flying or cycling" spans both
+  // categories. The start of each chain identifies an independent OR clause.
+  private extractOracleTerms(text: string) {
     const keywords = ['flying', 'trample', 'haste', 'vigilance', 'lifelink', 'deathtouch', 'first strike', 'double strike'];
-    return keywords
-      .filter(keyword => containsWholePhrase(text, keyword))
-      .map(keyword => ({ keyword, confidence: 0.85 }));
-  }
-  
-  /**
-   * Extract a small set of directly named multi-word abilities.
-   */
-  private extractAbilities(text: string): AbilityConcept[] {
     const abilities = ['enters the battlefield', 'when dies', 'tap to add', 'sacrifice to'];
-    return abilities
-      .filter(ability => containsWholePhrase(text, ability))
-      .map(ability => ({ ability, confidence: 0.80 }));
-  }
-  
-  /**
-   * Extract a small set of explicitly named mechanics.
-   */
-  private extractMechanics(text: string): MechanicConcept[] {
     const mechanics = ['storm', 'cascade', 'flashback', 'madness', 'cycling'];
-    return mechanics
-      .filter(mechanic => containsWholePhrase(text, mechanic))
-      .map(mechanic => ({ mechanic, confidence: 0.85 }));
+    const vocabulary = [...keywords, ...abilities, ...mechanics].join('|');
+    const matches = [...text.matchAll(new RegExp('\\b(?:' + vocabulary + ')\\b', 'g'))];
+    const result: Pick<ParsedQuery, 'keywords' | 'abilities' | 'mechanics'> = {
+      keywords: [], abilities: [], mechanics: []
+    };
+    let negation = false;
+    let choiceGroup: number | undefined;
+    for (const [index, match] of matches.entries()) {
+      const [term] = match;
+      if (choiceGroup === undefined) {
+        negation = /\b(?:not |without |non[- ]|excluding )$/.test(text.slice(0, match.index));
+      }
+      const next = matches[index + 1];
+      const join = next && text.slice(match.index + term.length, next.index).trim();
+      if (join && /^or (?:not|without|non|excluding)\b/.test(join)) {
+        throw new ValidationError('Separate excluded Oracle terms from alternatives with “and”.');
+      }
+      if (join === 'or') choiceGroup ??= match.index;
+      const shared = { negation, choiceGroup, confidence: 0.85 };
+      if (keywords.includes(term)) result.keywords.push({ ...shared, keyword: term });
+      else if (abilities.includes(term)) result.abilities.push({ ...shared, ability: term, confidence: 0.80 });
+      else result.mechanics.push({ ...shared, mechanic: term });
+      if (join !== 'or') choiceGroup = undefined;
+    }
+    return result;
   }
   
   /**
@@ -165,11 +206,8 @@ export class NaturalLanguageParser {
       ' '
     );
 
-    const constraint = this.extractNumericConstraint(
-      withoutMonetaryCosts,
-      '(?:cmc|mana cost|mana value|costs?)'
-    );
-    return constraint ? [{ ...constraint, confidence: 0.80 }] : [];
+    return this.extractNumericConstraints(withoutMonetaryCosts, MANA_VALUE_SUBJECT)
+      .map(constraint => ({ ...constraint, confidence: 0.80 }));
   }
   
   /**
@@ -178,8 +216,7 @@ export class NaturalLanguageParser {
   private extractPowerToughness(text: string): StatConcept[] {
     const constraints: StatConcept[] = [];
     for (const stat of ['power', 'toughness'] as const) {
-      const constraint = this.extractNumericConstraint(text, stat);
-      if (constraint) {
+      for (const constraint of this.extractNumericConstraints(text, stat)) {
         constraints.push({ stat, ...constraint, confidence: 0.85 });
       }
     }
@@ -195,12 +232,28 @@ export class NaturalLanguageParser {
     return constraints;
   }
 
-  private extractNumericConstraint(
-    text: string,
-    label: string
-  ): Pick<ManaCostConcept, 'min' | 'max' | 'exact' | 'comparison'> | undefined {
-    const subject = `\\b(?:${label})(?=\\s|\\d)(?:\\s+(?:is|of))?`;
-    const number = '(\\d+)(?![\\p{L}\\p{N}]|\\.\\d)';
+  private extractNumericConstraints(text: string, label: string): Omit<ManaCostConcept, 'confidence'>[] {
+    // Keep both ends of a range, including repeated subjects in either order.
+    const subject = new RegExp('\\b' + label + '(?=\\s|\\d)', 'iu');
+    if (subject.test(text) && /\d+\s+or\s+(?:\d+|power\b|toughness\b|cmc\b|mana value\b)/.test(text)) {
+      throw new ValidationError('Ambiguous ' + (label.startsWith('(') ? 'mana value' : label) +
+        ' alternatives. Specify a range or use search_cards for an explicit OR.');
+    }
+    const chunks = text.split(subject).slice(1);
+    return chunks.flatMap(chunk => {
+      // A follow-up like "and at most 3" belongs only to the last named quantity.
+      const [range] = chunk.split(NUMERIC_SUBJECT, 1);
+      // "3 and under" is inclusive unless "under" starts a new amount.
+      const pieces = range.split(/\s+and\s+(?=(?:at |no (?:less|more) than |less |greater |more |under\s*[$€]?\s*\d|over |above |below ))/);
+      const constraints = pieces.map(part => this.readComparison(part.trim()));
+      return constraints.filter((c): c is Omit<ManaCostConcept, 'confidence'> => c !== undefined);
+    });
+  }
+
+  private readComparison(text: string): Omit<ManaCostConcept, 'confidence'> | undefined {
+    const subject = '^(?:(?:is|of|exactly)\\s+)?';
+    // In "power 3, $5 or less" the symbol prefixes the next amount.
+    const number = '(\\d+)(?![\\p{L}\\p{N}]|\\.\\d|\\s*(?:[$€](?!\\d)|(?:usd|dollars?|eur|euros?|tix|tickets?)\\b))';
     const comparisons: Array<{
       pattern: RegExp;
       field: 'min' | 'max';
@@ -316,17 +369,6 @@ export class NaturalLanguageParser {
         type: 'color',
         description: `Multiple color interpretations found: ${colorNames}`,
         alternatives: parsed.colors.map(c => c.colors.join('')),
-        confidence: 0.7
-      });
-    }
-    
-    // Check for format ambiguities
-    if (parsed.formats.length > 1) {
-      const formatNames = parsed.formats.map(f => f.name).join(', ');
-      ambiguities.push({
-        type: 'format',
-        description: `Multiple format interpretations found: ${formatNames}`,
-        alternatives: parsed.formats.map(f => f.name),
         confidence: 0.7
       });
     }

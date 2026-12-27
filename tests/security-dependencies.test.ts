@@ -2,12 +2,20 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 type Lockfile = {
-  packages: Record<string, { version?: string }>;
+  packages: Record<string, { version?: string; dependencies?: Record<string, string> }>;
 };
 
 const lockfile: Lockfile = JSON.parse(
   readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")
 );
+
+describe("bulk stream runtime dependencies", () => {
+  it.each(["stream-chain", "stream-json"])("declares %s directly in the manifest and lockfile", name => {
+    const { dependencies } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(dependencies[name]).toBeTypeOf("string");
+    expect(lockfile.packages[""].dependencies?.[name]).toBe(dependencies[name]);
+  });
+});
 
 // Fixed versions in the currently selected major branches. Revisit the upstream
 // advisories when changing major branches; a higher major alone is not proof.

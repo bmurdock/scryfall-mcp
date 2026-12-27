@@ -6,6 +6,7 @@ import {
   RandomCardParamsSchema,
   SearchSetsParamsSchema,
   BuildQueryParamsSchema,
+  QUERY_FORMATS,
   ValidationError,
 } from "../types/mcp-types.js";
 import {
@@ -16,6 +17,22 @@ import {
   isSupportedScryfallLanguage,
   SCRYFALL_LANGUAGE_CODES,
 } from "./scryfall-languages.js";
+
+/** Keep manually validated counts in sync with the advertised tool schema. */
+export function validateCount(
+  value: unknown,
+  label: string,
+  schema: { minimum: number; maximum: number; default: number }
+): number {
+  const count = value === undefined ? schema.default : value;
+  if (typeof count !== "number" || !Number.isInteger(count) ||
+      count < schema.minimum || count > schema.maximum) {
+    throw new ValidationError(
+      `${label} must be between ${schema.minimum} and ${schema.maximum} (whole numbers only)`
+    );
+  }
+  return count;
+}
 
 /**
  * Validates search cards parameters
@@ -127,11 +144,11 @@ export function validateBuildQueryParams(params: unknown) {
       } else if (fieldPath === "natural_query" && firstError.code === "too_big") {
         message = "Natural query is too long. Please keep it under 500 characters.";
       } else if (fieldPath === "format" && firstError.code === "invalid_enum_value") {
-        message = `Invalid format. Valid formats are: standard, modern, legacy, vintage, commander, pioneer, brawl, pauper, penny, historic, alchemy.`;
+        message = `Invalid format. Valid formats are: ${QUERY_FORMATS.join(", ")}.`;
       } else if (fieldPath === "optimize_for" && firstError.code === "invalid_enum_value") {
         message = `Invalid optimization strategy. Valid options are: precision, recall, discovery, budget.`;
       } else if (fieldPath === "max_results") {
-        message = "Max results must be between 1 and 175.";
+        message = "Max results must be an integer between 1 and 175.";
       }
 
       throw new ValidationError(message, fieldPath);

@@ -114,6 +114,54 @@ describe("ScryfallClient search pagination", () => {
     vi.unstubAllGlobals();
   });
 
+  function searchClient() {
+    return new ScryfallClient({
+      execute: (operation: () => Promise<unknown>) => operation(),
+      isCircuitOpen: () => false,
+      recordSuccess: vi.fn(),
+    } as never, cache);
+  }
+
+  it("serves nine 20-card windows from just two upstream pages", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      const second = new URL(url).searchParams.get("page") === "2";
+      const page = second ? createSearchResponse(175, 45) : createSearchResponse(0, 175);
+      return createFetchResponse({ ...page, warnings: [second ? "second" : "first"] });
+    });
+    const client = searchClient();
+    for (let page = 1; page <= 9; page++) {
+      const result = await client.searchCards({ query: "t:creature", limit: 20, page });
+      expect(result.data.map(card => card.id)).toEqual(
+        Array.from({ length: 20 }, (_, index) => `card-${(page - 1) * 20 + index}`)
+      );
+      expect(result.warnings).toEqual(page === 9 ? ["first", "second"] : ["first"]);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const last = await client.searchCards({ query: "t:creature", limit: 20, page: 11 });
+    expect(last.data.at(-1)?.id).toBe("card-219");
+    expect(last.has_more).toBe(false);
+    expect(last.warnings).toEqual(["second"]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a pending page across different windows without merging distinct upstream options", async () => {
+    fetchMock.mockImplementation(async () => createFetchResponse(createSearchResponse(0, 175)));
+    const client = searchClient();
+    const request = { query: "t:creature", limit: 10 };
+    const [first, second] = await Promise.all([
+      client.searchCards(request),
+      client.searchCards({ ...request, limit: 25, page: 2, direction: "auto", unique: "cards" }),
+    ]);
+    expect(first.data).toHaveLength(10);
+    expect(second.data).toHaveLength(25);
+    expect(second.data[0].id).toBe("card-25");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    for (const options of [
+      { unique: "prints" }, { direction: "desc" }, { include_multilingual: true }, { include_variations: true },
+    ]) await client.searchCards({ ...request, ...options });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
   it("maps logical page 2 with a small limit onto the first Scryfall API page", async () => {
     fetchMock.mockResolvedValue({
       ...createFetchResponse(createSearchResponse(0, 175)),

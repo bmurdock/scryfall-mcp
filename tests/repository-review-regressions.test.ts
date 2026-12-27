@@ -130,8 +130,8 @@ describe('F02: preserve upstream throttling instructions', () => {
 describe('F03: retain currency symbols before extracting prices', () => {
   it.each(['creatures under €5', 'creatures priced under €5', 'creatures under 5 euros', 'creatures under 5€', 'creatures under 5 €'])('%s retains the EUR cap', async (input) => {
     const { query } = await buildQuery(input);
-    expect(query).toContain('eur<=5');
-    expect(query).not.toMatch(/usd<=5\b/);
+    expect(query).toContain('eur<5');
+    expect(query).not.toMatch(/usd<=?5\b/);
   });
 });
 
@@ -273,6 +273,6 @@ describe('F07: retain price units in display text', () => {
   });
 
   it.each([['euros', '€5'], ['tix', '5 tix']])('explains prices in %s', async (currency, amount) => {
-    expect((await buildQuery(`creatures under 5 ${currency}`)).text).toContain(`priced <=${amount}`);
+    expect((await buildQuery(`creatures under 5 ${currency}`)).text).toContain(`priced <${amount}`);
   });
 });

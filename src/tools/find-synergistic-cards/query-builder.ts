@@ -1,5 +1,5 @@
 import { ScryfallCard } from '../../types/scryfall-api.js';
-import { SynergyParams } from './types.js';
+import { SynergyLayer, SynergyParams, SynergyQuery } from './types.js';
 
 function extractCreatureTypes(typeLine: string): string[] {
   const commonTypes = [
@@ -226,11 +226,11 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
     },
     {
       triggers: ['enters the battlefield', 'enters tapped', 'when.*enters'],
-      synergizes_with: ['whenever a creature enters', 'whenever.*enters the battlefield', 'creature entering']
+      synergizes_with: ['whenever a creature enters', /whenever.*enters the battlefield/, 'creature entering']
     },
     {
       triggers: ['leaves the battlefield', 'dies', 'when.*dies'],
-      synergizes_with: ['whenever a creature dies', 'whenever.*leaves the battlefield', 'creature dying']
+      synergizes_with: ['whenever a creature dies', /whenever.*leaves the battlefield/, 'creature dying']
     },
     {
       triggers: ['whenever you cast', 'instant or sorcery', 'noncreature spell'],
@@ -238,7 +238,7 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
     },
     {
       triggers: ['sacrifice', 'sacrificed', 'sacrifice.*creature'],
-      synergizes_with: ['whenever.*is sacrificed', 'sacrifice.*creature', 'aristocrats']
+      synergizes_with: [/whenever.*is sacrificed/, /sacrifice.*creature/, 'aristocrats']
     },
     {
       triggers: ['you gain life', 'whenever you gain life', 'lifelink'],
@@ -250,15 +250,15 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
     },
     {
       triggers: ['add.*mana', 'mana.*to your mana pool', 'treasure', 'ritual'],
-      synergizes_with: ['x spell', 'costs.*less', 'mana value', 'expensive spell']
+      synergizes_with: ['x spell', /costs.*less/, 'mana value', 'expensive spell']
     },
     {
       triggers: ['enters your graveyard', 'creature.*graveyard', 'mill'],
-      synergizes_with: ['from your graveyard', 'graveyard.*battlefield', 'flashback', 'unearth']
+      synergizes_with: ['from your graveyard', /graveyard.*battlefield/, 'flashback', 'unearth']
     },
     {
       triggers: ['\\+1/\\+1 counter', 'put.*counter', 'counter.*creature'],
-      synergizes_with: ['\\+1/\\+1 counter', 'proliferate', 'counter.*creature', 'adapt', 'evolve']
+      synergizes_with: ['+1/+1 counter', 'proliferate', /counter.*creature/, 'adapt', 'evolve']
     }
   ];
 
@@ -269,7 +269,8 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
 
     if (matchesTrigger) {
       for (const synergy of pattern.synergizes_with) {
-        queries.push(`${baseQuery}o:"${synergy}"`);
+        const expression = synergy instanceof RegExp ? `/${synergy.source}/` : JSON.stringify(synergy);
+        queries.push(`${baseQuery}o:${expression}`);
       }
     }
   }
@@ -470,46 +471,59 @@ export function buildSynergyQueries(
   focusCard: ScryfallCard | null,
   params: Omit<SynergyParams, 'limit'>
 ): string[] {
-  const queries: string[] = [];
+  return buildSynergyCandidates(focusCard, params).map(candidate => candidate.query);
+}
+
+export function buildSynergyCandidates(
+  focusCard: ScryfallCard | null,
+  params: Omit<SynergyParams, 'limit'>
+): SynergyQuery[] {
+  const candidates: SynergyQuery[] = [];
+  const add = (layer: SynergyLayer, queries: string[]) => {
+    for (const query of queries) candidates.push({ query, layer });
+  };
   const effectiveParams = {
     ...params,
     color_identity: resolveColorIdentityConstraint(params.color_identity, focusCard),
   };
   const baseQuery = buildBaseQuery(effectiveParams);
 
-  if (focusCard) {
-    queries.push(...getCardBasedSynergies(focusCard, baseQuery, params.synergy_type, params.focus_card));
-    queries.push(...buildOracleDerivedQueries(focusCard, baseQuery));
-  } else {
-    queries.push(...getThemeBasedSynergies(params.focus_card, baseQuery, params.synergy_type));
+  const synergyType = params.synergy_type;
+  if (!focusCard || (synergyType === 'theme' && params.focus_card.toLowerCase() !== focusCard.name.toLowerCase())) {
+    add('thematic', getThemeBasedSynergies(params.focus_card, baseQuery, synergyType));
+    // A fuzzy card match may suggest useful queries if the theme has no hits.
+    // Its mechanical layer would otherwise outrank even a direct theme hit.
+    if (focusCard) {
+      for (const query of buildOracleDerivedQueries(focusCard, baseQuery)) {
+        candidates.push({ query, layer: 'exact', fallback: true });
+      }
+    }
+    return candidates;
   }
 
-  return queries.filter(q => q.trim().length > 0);
+  add('semantic', getSemanticSynergies(focusCard, baseQuery));
+  add('exact', getMechanicalSynergies(focusCard, baseQuery, synergyType));
+  add('exact', buildOracleDerivedQueries(focusCard, baseQuery));
+  if (!synergyType || synergyType === 'archetype') {
+    add('thematic', getArchetypeSynergies(focusCard, baseQuery));
+  }
+  if (synergyType === 'theme') {
+    add('thematic', getThemeBasedSynergies(params.focus_card, baseQuery, synergyType));
+  }
+
+  return candidates;
 }
 
-function getCardBasedSynergies(
+function getMechanicalSynergies(
   focusCard: ScryfallCard,
   baseQuery: string,
-  synergyType?: string,
-  originalSearchTerm?: string
+  synergyType?: string
 ): string[] {
   const queries: string[] = [];
-
-  if (
-    synergyType === 'theme' &&
-    originalSearchTerm &&
-    originalSearchTerm.toLowerCase() !== focusCard.name.toLowerCase()
-  ) {
-    const themeQueries = getThemeBasedSynergies(originalSearchTerm, baseQuery, synergyType);
-    queries.push(...themeQueries);
-    return queries;
-  }
 
   const types = focusCard.type_line.toLowerCase();
   const oracleText = focusCard.oracle_text?.toLowerCase() || '';
   const keywords = extractKeywords(oracleText);
-
-  queries.push(...getSemanticSynergies(focusCard, baseQuery));
 
   if (!synergyType || synergyType === 'tribal') {
     const creatureTypes = extractCreatureTypes(types);
@@ -529,14 +543,6 @@ function getCardBasedSynergies(
     for (const mechanic of mechanics) {
       queries.push(`${baseQuery}o:"${mechanic}"`);
     }
-  }
-
-  if (!synergyType || synergyType === 'archetype') {
-    queries.push(...getArchetypeSynergies(focusCard, baseQuery));
-  }
-
-  if (synergyType === 'theme' && originalSearchTerm) {
-    queries.push(...getThemeBasedSynergies(originalSearchTerm, baseQuery, synergyType));
   }
 
   return queries;

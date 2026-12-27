@@ -1,4 +1,5 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { validateCount } from '../utils/validators.js';
 import { ValidationError } from '../types/mcp-types.js';
 import { formatSearchResultsAsText } from '../utils/formatters.js';
 import { normalizeLowercaseString, normalizeTrimmedString } from '../utils/input-normalization.js';
@@ -48,7 +49,7 @@ export class SearchFormatStaplesTool {
         description: 'Maximum price in USD'
       },
       limit: {
-        type: 'number',
+        type: 'integer',
         default: 20,
         minimum: 1,
         maximum: 100,
@@ -144,10 +145,7 @@ export class SearchFormatStaplesTool {
       this.normalizeColorIdentityQuery(normalizedColorIdentity);
     }
 
-    const limit = params.limit || 20;
-    if (typeof limit !== 'number' || limit < 1 || limit > 100) {
-      throw new ValidationError('Limit must be a number between 1 and 100');
-    }
+    const limit = validateCount(params.limit, 'Limit', this.inputSchema.properties.limit);
 
     return {
       format: normalizedFormat,

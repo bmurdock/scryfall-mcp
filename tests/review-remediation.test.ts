@@ -6,7 +6,9 @@ import { CacheService } from '../src/services/cache-service.js';
 import { sanitizeCardIdentifier, sanitizeQuery } from '../src/utils/query-sanitizer.js';
 import { BuildScryfallQueryTool } from '../src/tools/build-scryfall-query.js';
 import { NaturalLanguageParser } from '../src/natural-language/parser.js';
-import { testAndAdjustQuery } from '../src/natural-language/query-builder/query-optimization.js';
+import { QueryBuilderEngine } from '../src/natural-language/query-builder.js';
+import { ConceptExtractor } from '../src/natural-language/concept-extractor.js';
+import { BuildOptions } from '../src/natural-language/types.js';
 import { expectLog } from './helpers/expected-logs.js';
 import { AnalyzeDeckCompositionTool } from '../src/tools/analyze-deck-composition.js';
 import { analyzeComposition } from '../src/tools/batch-card-analysis/analyzers.js';
@@ -79,38 +81,49 @@ describe('client-backed review regressions', () => {
     }
   );
 
+  function testQuery(text: string, options: BuildOptions) {
+    return new QueryBuilderEngine(new ConceptExtractor(), client)
+      .build(new NaturalLanguageParser().parse(text), { ...options, test_query: true });
+  }
+
   it('F05: broadens an actual client 404 no-match response', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'not_found', details: 'No matches' }), { status: 404 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ object: 'list', total_cards: 1, has_more: false, data: [{ name: 'Match' }] })));
-    const result = await testAndAdjustQuery(client, 't:creature cmc=4', { optimize_for: 'precision' });
-    expect(result.query).toBe('t:creature cmc<=4');
-    expect(result.testSummary).toEqual({ total_cards: 1, has_more: false });
-    expect(result.optimizations[0]?.type).toBe('broadening');
+    const result = await testQuery('creatures with cmc 4', { optimize_for: 'precision' });
+    expect(result.query).toBe('t:creature cmc=4');
+    expect(result.testSummary?.total_cards).toBe(0);
+    expect(result.alternatives[0].query).toBe('t:creature cmc<=4');
+    expect(result.alternatives[0].testSummary).toEqual({ total_cards: 1, has_more: false });
+    expect(result.alternatives[0].type).toBe('broadening');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('F05: reports zero when the adjusted query also has no matches', async () => {
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ code: 'not_found' }), { status: 404 }));
-    const result = await testAndAdjustQuery(client, 't:creature cmc=4', { optimize_for: 'precision' });
+    const result = await testQuery('creatures with cmc 4', { optimize_for: 'precision' });
     expect(result.testSummary).toEqual({ total_cards: 0, has_more: false });
+    expect(result.alternatives[0].testSummary).toEqual({ total_cards: 0, has_more: false });
   });
 
   it('F05: preserves an explicit price budget when no-match broadening runs', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'not_found' }), { status: 404 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ object: 'list', total_cards: 1, data: [{}] })));
-    const result = await testAndAdjustQuery(client, 't:creature cmc=4 usd<=7', {
+    const result = await testQuery('creatures with cmc 4', {
       optimize_for: 'precision', price_budget: { max: 7, currency: 'usd' },
     });
-    expect(result.query).toBe('t:creature cmc<=4 usd<=7');
-    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('q')).toBe(result.query);
+    expect(result.query).toBe('t:creature cmc=4 usd<=7');
+    expect(result.alternatives[0].query).toBe('t:creature cmc<=4 usd<=7');
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('q')).toBe(result.alternatives[0].query);
   });
 
   it('F05: does not claim an adjustment when an empty query cannot be broadened', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: 'not_found' }), { status: 404 }));
-    const result = await testAndAdjustQuery(client, 't:creature', { optimize_for: 'recall' });
-    expect(result).toEqual({ query: 't:creature', optimizations: [], testSummary: { total_cards: 0, has_more: false } });
+    const result = await testQuery('creatures', { optimize_for: 'recall' });
+    expect(result.query).toBe('t:creature');
+    expect(result.testSummary).toEqual({ total_cards: 0, has_more: false });
+    expect(result.alternatives.every(alt => alt.type === 'optimization' && !alt.testSummary)).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -118,7 +131,7 @@ describe('client-backed review regressions', () => {
     expectLog('error', 'Scryfall API error');
     expectLog('warn', 'Query testing failed');
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: 'other_error' }), { status }));
-    const result = await testAndAdjustQuery(client, 't:creature cmc=4', { optimize_for: 'precision' });
+    const result = await testQuery('creatures with cmc 4', { optimize_for: 'precision' });
     expect(result.query).toBe('t:creature cmc=4');
     expect(result.testSummary).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(1);

@@ -1,3 +1,4 @@
+import { currentRequestSignal } from '../services/request-context.js';
 /**
  * @fileoverview Build Scryfall Query Tool
  * 
@@ -13,7 +14,8 @@ import { validateBuildQueryParams } from '../utils/validators.js';
 import { 
   ValidationError, 
   ScryfallAPIError,
-  BuildQueryParams
+  BuildQueryParams,
+  QUERY_FORMATS
 } from '../types/mcp-types.js';
 import { 
   ParsedQuery, 
@@ -38,21 +40,21 @@ export class BuildScryfallQueryTool {
       },
       format: {
         type: 'string',
-        enum: ['standard', 'modern', 'legacy', 'vintage', 'commander', 'pioneer', 'brawl', 'pauper', 'penny', 'historic', 'alchemy'],
+        enum: [...QUERY_FORMATS],
         description: 'Magic format to restrict search to (optional)'
       },
       optimize_for: {
         type: 'string',
         enum: ['precision', 'recall', 'discovery', 'budget'],
         default: 'precision',
-        description: 'Search optimization strategy: precision (fewer, more relevant results), recall (broader search), discovery (interesting cards), budget (cost-effective)'
+        description: 'Preferred alternative search strategy: precision (fewer, more relevant results), recall (broader search), discovery (interesting cards), budget (cost-effective)'
       },
       max_results: {
-        type: 'number',
+        type: 'integer',
         minimum: 1,
         maximum: 175,
         default: 20,
-        description: 'Target number of results for optimization'
+        description: 'Result limit in the search example and threshold for optional narrower suggestions'
       },
       price_budget: {
         type: 'object',
@@ -85,7 +87,7 @@ export class BuildScryfallQueryTool {
       test_query: {
         type: 'boolean',
         default: false,
-        description: 'Whether to test the generated query and optimize based on results'
+        description: 'Test the primary query and at most one visible alternative when results are empty or numerous'
       }
     },
     required: ['natural_query']
@@ -106,7 +108,7 @@ export class BuildScryfallQueryTool {
       // Sanitize natural language input (using a more permissive approach for natural language)
       const sanitizedQuery = params.natural_query.trim()
         // eslint-disable-next-line no-control-regex
-        .replace(/[\x00-\x1F\x7F-\x9F]/g, '') // Remove control characters
+        .replace(/[\x00-\x1F\x7F-\x9F]/g, ' ') // Remove control characters
         .substring(0, 500); // Enforce max length
       
       if (!sanitizedQuery) {
@@ -120,7 +122,11 @@ export class BuildScryfallQueryTool {
         maxResults: params.max_results
       });
       
-      // Check parsing confidence
+      // A structured filter can supply the entire primary query. In that case
+      // the preference is the only natural language we could interpret.
+      if (parsed.confidence === 0 && parsed.preferred && (params.format || params.price_budget)) {
+        parsed.confidence = parsed.preferred.confidence;
+      }
       if (parsed.confidence < 0.3) {
         return this.handleLowConfidenceParsing(parsed, params);
       }
@@ -132,6 +138,7 @@ export class BuildScryfallQueryTool {
         max_results: params.max_results,
         price_budget: params.price_budget,
         test_query: params.test_query,
+        include_alternatives: params.include_alternatives,
       };
       
       const buildResult = await this.queryBuilder.build(parsed, buildOptions);
@@ -153,6 +160,7 @@ export class BuildScryfallQueryTool {
       };
 
     } catch (error) {
+      currentRequestSignal()?.throwIfAborted();
       return this.handleError(error);
     }
   }
@@ -172,7 +180,7 @@ export class BuildScryfallQueryTool {
     if (testResult) {
       response += `**Query Test Results:**\n`;
       const totalCards = testResult.total_cards;
-      response += `✅ Query is valid and returns ${totalCards} cards\n`;
+      response += `Primary search returned ${totalCards} cards\n`;
       
       if (totalCards === 0) {
         response += `⚠️ No results found. Consider broadening your search.\n`;
@@ -182,41 +190,33 @@ export class BuildScryfallQueryTool {
         response += `✨ Good result count for exploration.\n`;
       }
       response += '\n';
+    } else if (params.test_query) {
+      response += 'Primary verification unavailable. The generated query is unverified.\n\n';
     }
-    
+
     // Add explanation if requested
     if (params.explain_mapping) {
       response += `**Explanation:**\n${buildResult.explanation}\n\n`;
       
-      response += `**Natural Language Mapping:**\n`;
-      response += this.formatConceptMapping(parsed);
-      response += '\n';
+      const original = this.formatConceptMapping(parsed);
+      if (original) response += '**Natural Language Mapping:**\n' + original + '\n\n';
     }
-    
-    // Add confidence information
-    response += `**Confidence Scores:**\n`;
-    response += `• Parsing Confidence: ${(parsed.confidence * 100).toFixed(0)}%\n`;
-    response += `• Query Build Confidence: ${(buildResult.confidence * 100).toFixed(0)}%\n`;
-    
-    if (parsed.ambiguities && parsed.ambiguities.length > 0) {
-      response += `• Detected Ambiguities: ${parsed.ambiguities.length}\n`;
-    }
-    response += '\n';
-    
-    // Add optimizations applied
-    if (buildResult.optimizations.length > 0) {
-      response += `**Optimizations Applied:**\n`;
-      for (const opt of buildResult.optimizations) {
-        response += `• ${opt.type}: ${opt.reason}\n`;
-      }
-      response += '\n';
-    }
-    
+
+    const confidence = parsed.confidence >= 0.8 ? 'high' : parsed.confidence >= 0.5 ? 'moderate' : 'low';
+    response += 'Parsing confidence (heuristic): ' + confidence + '. ';
+    response += 'This describes interpretation only.';
+    if (!params.test_query) response += ' No search was run.';
+    response += '\n\n';
+
+    if (buildResult.preferenceWarning) response += buildResult.preferenceWarning + '\n\n';
+
     // Add alternatives if requested
     if (params.include_alternatives && buildResult.alternatives.length > 0) {
       response += `**Alternative Queries:**\n`;
       for (const alt of buildResult.alternatives) {
-        response += `• \`${alt.query}\` - ${alt.description}\n`;
+        const verification = alt.testSummary ? ' — ' + alt.testSummary.total_cards + ' cards'
+          : alt.verificationFailed ? ' — verification unavailable' : ' — untested';
+        response += '• `' + alt.query + '` - ' + alt.description + verification + '\n';
       }
       response += '\n';
     }
@@ -254,7 +254,7 @@ export class BuildScryfallQueryTool {
     }
     
     if (parsed.types.length > 0) {
-      const types = parsed.types.map(t => t.type || t.supertype).join(', ');
+      const types = parsed.types.map(t => t.type || t.supertype || t.function).join(', ');
       mappings.push(`• Types: ${types}`);
     }
     
@@ -265,12 +265,13 @@ export class BuildScryfallQueryTool {
     
     if (parsed.priceConstraints.length > 0) {
       const prices = parsed.priceConstraints.map(p => {
+        if (p.estimated) return (p.condition ?? 'qualitative') + ' (no amount specified)';
         if (p.max !== undefined && p.min !== undefined) {
           return `${p.min}-${p.max} ${p.currency.toUpperCase()}`;
         } else if (p.max !== undefined) {
-          return `under ${p.max} ${p.currency.toUpperCase()}`;
+          return `${p.strictMax ? 'under' : 'at most'} ${p.max} ${p.currency.toUpperCase()}`;
         } else if (p.min !== undefined) {
-          return `over ${p.min} ${p.currency.toUpperCase()}`;
+          return `${p.strictMin ? 'over' : 'at least'} ${p.min} ${p.currency.toUpperCase()}`;
         }
         return '';
       }).filter(p => p);
@@ -278,7 +279,7 @@ export class BuildScryfallQueryTool {
     }
     
     if (parsed.formats.length > 0) {
-      const formats = parsed.formats.map(f => f.name).join(', ');
+      const formats = parsed.formats.map(f => (f.negation ? 'not ' : '') + f.name).join(parsed.formats[0].anyOf ? ' or ' : ' and ');
       mappings.push(`• Formats: ${formats}`);
     }
     

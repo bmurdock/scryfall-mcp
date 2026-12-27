@@ -1,4 +1,5 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { validateCount } from '../utils/validators.js';
 import { ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
 import { formatSearchResultsAsText } from '../utils/formatters.js';
 import { ScryfallCard } from '../types/scryfall-api.js';
@@ -55,7 +56,7 @@ export class SearchAlternativesTool {
         description: 'Constrain primary card type and nearby mana value; does not establish functional equivalence'
       },
       limit: {
-        type: 'number',
+        type: 'integer',
         default: 10,
         minimum: 1,
         maximum: 50,
@@ -131,10 +132,7 @@ export class SearchAlternativesTool {
       throw new ValidationError('Preserve function must be a boolean');
     }
 
-    const limit = params.limit || 10;
-    if (typeof limit !== 'number' || limit < 1 || limit > 50) {
-      throw new ValidationError('Limit must be a number between 1 and 50');
-    }
+    const limit = validateCount(params.limit, 'Limit', this.inputSchema.properties.limit);
 
     return {
       target_card: normalizedTargetCard,
