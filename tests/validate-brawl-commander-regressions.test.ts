@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ValidateBrawlCommanderTool } from '../src/tools/validate-brawl-commander.js';
+import { BuildDeckPrompt } from '../src/prompts/build-deck.js';
 import { ScryfallAPIError } from '../src/types/mcp-types.js';
 
 function validBrawlCard(overrides: Record<string, unknown> = {}) {
@@ -20,6 +21,47 @@ function validBrawlCard(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ValidateBrawlCommanderTool eligibility regressions', () => {
+  it.each([
+    ['brawl', 'Brawl', 'historic'],
+    ['standardbrawl', 'Standard Brawl', 'standard'],
+  ])('uses the %s card pool in validation and deck guidance', async (format, label, other) => {
+    const getCard = vi.fn().mockResolvedValue(validBrawlCard({
+      legalities: { [format]: 'legal', [other]: 'banned' },
+    }));
+    const client = { getCard } as never;
+    const args = { card_identifier: 'Test Card', format };
+    const tool = new ValidateBrawlCommanderTool(client);
+    const result = await tool.execute(args);
+    expect(result.content[0].text).toContain('✅ **VALID COMMANDER**');
+    const prompt = await new BuildDeckPrompt(client).generatePrompt(args);
+    for (const text of [result.content[0].text, prompt]) {
+      expect(text).toContain(label + '-legal');
+      expect(text).toContain('f:' + format + ' game:arena');
+      expect(text).toContain('one basic land type');
+      expect(text).toContain('903.12e');
+      expect(text).not.toContain('Colorless only');
+      expect(text).not.toMatch(/(?:Historic|Standard)(?:-legal| card pool)/);
+    }
+    getCard.mockResolvedValue(validBrawlCard({ legalities: { [format]: 'banned', [other]: 'legal' } }));
+    expect((await tool.execute(args)).content[0].text).toContain('❌ **INVALID COMMANDER**');
+    await expect(new BuildDeckPrompt(client).generatePrompt(args)).rejects.toThrow(/not legal/);
+  });
+
+  it('uses the shared face Oracle ID to check Arena eligibility for a reversible printing', async () => {
+    const card = validBrawlCard({
+      games: ['paper'], layout: 'reversible_card', color_identity: ['G', 'U'],
+      card_faces: [1, 2].map(() => ({
+        name: 'Test Card', type_line: 'Legendary Creature — Merfolk Wizard', oracle_id: 'same-oracle',
+      })),
+    });
+    const searchCards = vi.fn().mockResolvedValue({ data: [validBrawlCard()] });
+    const tool = new ValidateBrawlCommanderTool({ getCard: async () => card, searchCards } as never);
+    const result = await tool.execute({ card_identifier: 'Test Card', format: 'brawl' });
+    expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({ query: 'oracleid:same-oracle game:arena' }));
+    expect(result.content[0].text).toContain('✅ **VALID COMMANDER**');
+    expect(result.content[0].text).not.toContain('903.12e');
+  });
+
   it('uses an Arena printing of the same Oracle card when the selected printing is paper-only', async () => {
     const searchCards = vi.fn().mockResolvedValue({
       data: [validBrawlCard({ id: 'arena-printing', games: ['arena'] })],

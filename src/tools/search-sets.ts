@@ -3,7 +3,8 @@ import {
   validateSearchSetsParams,
   validateDateString 
 } from '../utils/validators.js';
-import { formatSetsAsText } from '../utils/formatters.js';
+import { formatSet, formatSetsAsText } from '../utils/formatters.js';
+import { setsOutput } from '../types/tool-outputs.js';
 import { 
   ScryfallAPIError, 
   ValidationError,
@@ -16,6 +17,7 @@ import { SET_TYPES } from '../types/scryfall-api.js';
  */
 export class SearchSetsTool {
   readonly name = 'search_sets';
+  readonly outputSchema = setsOutput;
   readonly description = 'Search for Magic: The Gathering sets with optional filtering by name, type, and release dates';
   
   readonly inputSchema = {
@@ -94,6 +96,7 @@ export class SearchSetsTool {
         message += '. Try broadening your search criteria.';
 
         return {
+          structuredContent: { sets: [] },
           content: [
             {
               type: 'text',
@@ -120,6 +123,7 @@ export class SearchSetsTool {
       }
 
       return {
+        structuredContent: { sets: sets.map(formatSet) },
         content: [
           {
             type: 'text',

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { CacheService } from '../services/cache-service.js';
-import { BulkDataInfo, ScryfallCard } from '../types/scryfall-api.js';
+import { ScryfallCard } from '../types/scryfall-api.js';
+import { oracleArchive, type OracleArchive } from '../services/bulk-json-stream.js';
 import { ScryfallAPIError } from '../types/mcp-types.js';
 import { mcpLogger } from '../services/logger.js';
 import { currentRequestSignal, shareRequest, withRequestSignal, type SharedRequest } from '../services/request-context.js';
@@ -184,7 +185,7 @@ export class CardDatabaseResource {
   /**
    * Returns remote bulk metadata when the update check interval has elapsed.
    */
-  private async getBulkInfoIfUpdateCheckDue(): Promise<BulkDataInfo | undefined> {
+  private async getBulkInfoIfUpdateCheckDue(): Promise<OracleArchive | undefined> {
     if (Date.now() < this.nextUpdateCheckAt) {
       return undefined;
     }
@@ -208,21 +209,16 @@ export class CardDatabaseResource {
   /**
    * Returns the oracle cards bulk metadata entry from Scryfall.
    */
-  private async getOracleCardsBulkInfo(): Promise<BulkDataInfo> {
-    const bulkDataInfo = await this.scryfallClient.getBulkDataInfo();
-    const oracleCards = bulkDataInfo.find(item => item.type === 'oracle_cards');
-
-    if (!oracleCards) {
-      throw new Error('Oracle cards bulk data not found');
-    }
-
-    return oracleCards;
+  private async getOracleCardsBulkInfo(): Promise<OracleArchive> {
+    const archive = oracleArchive(await this.scryfallClient.getBulkDataInfo());
+    if (!archive) throw new Error('Invalid Oracle cards metadata or missing download URI');
+    return archive;
   }
 
   /**
    * Downloads fresh bulk card data and stores the serialized resource snapshot.
    */
-  private async rebuildSerializedSnapshot(knownBulkInfo?: BulkDataInfo): Promise<BulkSnapshot> {
+  private async rebuildSerializedSnapshot(knownBulkInfo?: OracleArchive): Promise<BulkSnapshot> {
     const oracleCards = knownBulkInfo ?? await this.getOracleCardsBulkInfo();
     currentRequestSignal()?.throwIfAborted();
     const snapshotFile = await this.writeSerializedSnapshotFile(oracleCards);
@@ -277,9 +273,8 @@ export class CardDatabaseResource {
     }
   }
 
-  private async writeSerializedSnapshotFile(oracleCards: BulkDataInfo): Promise<SerializedSnapshotFile> {
+  private async writeSerializedSnapshotFile(oracleCards: OracleArchive): Promise<SerializedSnapshotFile> {
     await mkdir(this.diskCacheDir, { recursive: true });
-    if (!oracleCards.updated_at || oracleCards.updated_at.length > 128) throw new Error('Invalid bulk update timestamp');
     const index: BulkIndex = { snapshotId: randomUUID(), updatedAt: oracleCards.updated_at, totalCards: 0, pages: [] };
     const stem = join(this.diskCacheDir, 'oracle-cards-' + this.diskSnapshotOwner + '-' + index.snapshotId);
     const finalPath = stem + '.json';
@@ -306,7 +301,7 @@ export class CardDatabaseResource {
         `{"object":"bulk_data","type":"oracle_cards","updated_at":${JSON.stringify(oracleCards.updated_at)},"data":[`
       );
 
-      for await (const card of this.scryfallClient.streamBulkData(oracleCards.download_uri)) {
+      for await (const card of this.scryfallClient.streamBulkData(oracleCards.downloadUri, oracleCards.format)) {
         const serializedCard = JSON.stringify(this.filterCardFields(card));
         const separator = index.totalCards ? ',' : '';
         indexCard(index, fileBytes + separator.length, payloadChars + separator.length, serializedCard);
@@ -330,7 +325,7 @@ export class CardDatabaseResource {
     };
   }
 
-  private async getDiskSnapshotIfCurrent(bulkInfo?: BulkDataInfo) {
+  private async getDiskSnapshotIfCurrent(bulkInfo?: OracleArchive) {
     if (!this.diskSnapshot) {
       return undefined;
     }

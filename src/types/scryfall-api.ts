@@ -9,6 +9,7 @@ export interface ScryfallCard {
   tcgplayer_id?: number;
   cardmarket_id?: number;
   name: string;
+  printed_name?: string;
   lang: string;
   released_at: string;
   uri: string;
@@ -18,8 +19,8 @@ export interface ScryfallCard {
   image_status: ImageStatus;
   image_uris?: ImageUris;
   mana_cost?: string;
-  cmc: number;
-  type_line: string;
+  cmc?: number;
+  type_line?: string;
   oracle_text?: string;
   power?: string;
   toughness?: string;
@@ -75,6 +76,9 @@ export interface ScryfallCard {
 export interface CardFace {
   object: 'card_face';
   name: string;
+  oracle_id?: string;
+  cmc?: number;
+  printed_name?: string;
   mana_cost?: string;
   type_line: string;
   oracle_text?: string;
@@ -125,12 +129,12 @@ export interface Legalities {
 }
 
 export interface Prices {
-  usd?: string;
-  usd_foil?: string;
-  usd_etched?: string;
-  eur?: string;
-  eur_foil?: string;
-  tix?: string;
+  usd?: string | null;
+  usd_foil?: string | null;
+  usd_etched?: string | null;
+  eur?: string | null;
+  eur_foil?: string | null;
+  tix?: string | null;
 }
 
 export interface RelatedUris {
@@ -200,7 +204,7 @@ export interface ScryfallSet {
 export type CardLayout = 
   | 'normal' | 'split' | 'flip' | 'transform' | 'modal_dfc' | 'meld' 
   | 'leveler' | 'class' | 'case' | 'saga' | 'adventure' | 'mutate' 
-  | 'prototype' | 'battle' | 'planar' | 'scheme' | 'vanguard' 
+  | 'prototype' | 'battle' | 'prepare' | 'planar' | 'scheme' | 'vanguard'
   | 'token' | 'double_faced_token' | 'emblem' | 'augment' | 'host' | 'art_series' | 'reversible_card';
 
 export type ImageStatus = 'missing' | 'placeholder' | 'lowres' | 'highres_scan';
@@ -251,7 +255,7 @@ export interface ScryfallError {
 }
 
 // Bulk Data Types
-export interface BulkDataInfo {
+export type BulkDataInfo = {
   object: 'bulk_data';
   id: string;
   type: BulkDataType;
@@ -259,14 +263,13 @@ export interface BulkDataInfo {
   uri: string;
   name: string;
   description: string;
-  size: number;
-  download_uri: string;
-  content_type: string;
-  content_encoding: string;
-}
+} & (
+  | { jsonl_download_uri: string; compressed_size: number }
+  | { download_uri: string; size: number; content_type: string; content_encoding: string }
+);
 
 export type BulkDataType = 
-  | 'oracle_cards' | 'unique_artwork' | 'default_cards' | 'all_cards' | 'rulings';
+  | 'oracle_cards' | 'unique_artwork' | 'default_cards' | 'all_cards' | 'rulings' | 'art_tags' | 'oracle_tags';
 
 // Magic: The Gathering Formats (derived from Legalities interface)
 export type MagicFormat = keyof Legalities;

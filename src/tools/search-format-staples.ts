@@ -269,7 +269,7 @@ export class SearchFormatStaplesTool {
       case 'draw':
         return '(o:"draw cards" OR o:"draw a card" OR o:"draw two")';
       case 'counterspells':
-        return '(o:counter AND o:spell)';
+        return 'function:counterspell';
       default:
         return '';
     }

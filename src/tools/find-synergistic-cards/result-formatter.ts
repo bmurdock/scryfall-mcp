@@ -1,94 +1,42 @@
 import { ScryfallCard, ScryfallSearchResponse } from '../../types/scryfall-api.js';
+import { cardManaCost, cardOracleText, cardTypeLine } from '../../utils/card-faces.js';
+import { additionalCombat, additionalUpkeep } from './query-builder.js';
 import { SynergyCard } from './types.js';
 
-function generateSynergyExplanation(
-  card: SynergyCard,
-  focusCard: ScryfallCard | null,
-  focusCardName: string
-): string {
-  const cardOracle = card.oracle_text?.toLowerCase() || '';
-  const focusOracle = focusCard?.oracle_text?.toLowerCase() || '';
-  const focusName = focusCardName.toLowerCase();
-
-  if (focusName.includes('obeka')) {
-    if (cardOracle.includes('beginning of your upkeep') || cardOracle.includes('at the beginning of your upkeep')) {
-      return 'Triggers during extra upkeep steps created by Obeka';
-    }
+function generateSynergyExplanation(card: SynergyCard, focusOracle: string, cardOracle: string): string {
+  if (additionalUpkeep.test(focusOracle) && cardOracle.includes('beginning of your upkeep')) {
+    return 'This trigger can repeat during additional upkeep steps, including any costs or drawbacks.';
   }
-
-  if (focusOracle.includes('upkeep') || focusOracle.includes('extra turn')) {
-    if (cardOracle.includes('beginning of your upkeep')) {
-      return 'Benefits from extra upkeep steps';
-    }
+  if (focusOracle.includes('beginning of your upkeep') && additionalUpkeep.test(cardOracle)) {
+    return 'Additional upkeep steps may repeat the focus card’s upkeep trigger. Check the conditions and costs.';
   }
-
-  if (focusOracle.includes('combat') || focusOracle.includes('attack')) {
-    if (cardOracle.includes('attacks') || cardOracle.includes('combat damage')) {
-      return 'Synergizes with extra combat steps';
-    }
+  if (focusOracle.includes('end the turn') && cardOracle.includes('at the beginning of the next end step')) {
+    return 'Check the timing of this delayed end-step trigger against the turn-ending effect.';
   }
-
-  if (focusOracle.includes('token') || focusOracle.includes('create')) {
-    if (cardOracle.includes('creature enters') || cardOracle.includes('creatures you control')) {
-      return 'Benefits from token generation';
-    }
+  if (additionalCombat.test(focusOracle) && /attacks|combat damage/.test(cardOracle)) {
+    return 'An additional combat phase can offer another attack or combat damage opportunity.';
   }
-
-  if (focusOracle.includes('enters the battlefield')) {
-    if (cardOracle.includes('creature enters') || cardOracle.includes('enters the battlefield')) {
-      return 'Creates ETB synergy chains';
-    }
+  if (/instant|sorcery/.test(focusOracle) && /prowess|magecraft|whenever you cast/.test(cardOracle)) {
+    return 'Triggers from spell casting may apply. Check which spells qualify.';
   }
-
-  if (focusOracle.includes('instant') || focusOracle.includes('sorcery')) {
-    if (cardOracle.includes('prowess') || cardOracle.includes('magecraft') || cardOracle.includes('whenever you cast')) {
-      return 'Triggers from spell casting';
-    }
-  }
-
-  if (focusOracle.includes('graveyard') || focusOracle.includes('dies')) {
-    if (cardOracle.includes('graveyard') || cardOracle.includes('dies')) {
-      return 'Graveyard value synergy';
-    }
-  }
-
-  if (focusOracle.includes('sacrifice')) {
-    if (cardOracle.includes('sacrifice') || cardOracle.includes('dies')) {
-      return 'Sacrifice synergy engine';
-    }
-  }
-
-  if (card._synergy_layer === 'semantic') {
-    return 'Strategic synergy with focus card';
-  }
-  if (card._synergy_layer === 'exact') {
-    return 'Mechanical synergy match';
-  }
-  if (card._synergy_layer === 'thematic') {
-    return 'Thematic support card';
-  }
-
-  return '';
+  if (card._synergy_layer === 'semantic') return 'Potential interaction based on Oracle text';
+  if (card._synergy_layer === 'exact') return 'Mechanical synergy match';
+  return 'Thematic support card';
 }
 
-function formatCardWithSynergyExplanation(
-  card: SynergyCard,
-  focusCard: ScryfallCard | null,
-  focusCardName: string
-): string {
+function formatCardWithSynergyExplanation(card: SynergyCard, focusOracle: string): string {
   const name = card.name;
-  const manaCost = card.mana_cost || '';
-  const typeLine = card.type_line || '';
-  const oracleText = card.oracle_text || '';
+  const manaCost = cardManaCost(card);
+  const typeLine = cardTypeLine(card);
+  const oracleText = cardOracleText(card);
   const prices = card.prices || {};
 
   let output = `• **${name}** ${manaCost}\n`;
   output += `  ${typeLine}\n`;
 
-  const synergyExplanation = generateSynergyExplanation(card, focusCard, focusCardName);
-  if (synergyExplanation) {
-    output += `  💡 *${synergyExplanation}*\n`;
-  }
+  const explanation = generateSynergyExplanation(card, focusOracle, oracleText.toLowerCase());
+  output += `  💡 *${explanation}*\n`;
+  if (card._synergy_query) output += '  Search: `' + card._synergy_query + '`\n';
 
   if (oracleText.length > 120) {
     output += `  ${oracleText.substring(0, 120)}...\n`;
@@ -106,10 +54,10 @@ function formatCardWithSynergyExplanation(
 
 export function formatResultsWithSynergyExplanations(
   searchResponse: ScryfallSearchResponse,
-  focusCard: ScryfallCard | null,
-  focusCardName: string
+  focusCard: ScryfallCard | null
 ): string {
-  let output = '';
+  const focusOracle = focusCard ? cardOracleText(focusCard).toLowerCase() : '';
+  let output = 'These are search candidates. Check both cards’ conditions, timing, and drawbacks.\n\n';
 
   const resultsByLayer = {
     semantic: [] as SynergyCard[],
@@ -125,7 +73,7 @@ export function formatResultsWithSynergyExplanations(
   if (resultsByLayer.semantic.length > 0) {
     output += '**🎯 Strategic Synergies:**\n';
     for (const card of resultsByLayer.semantic) {
-      output += formatCardWithSynergyExplanation(card, focusCard, focusCardName);
+      output += formatCardWithSynergyExplanation(card, focusOracle);
     }
     output += '\n';
   }
@@ -133,7 +81,7 @@ export function formatResultsWithSynergyExplanations(
   if (resultsByLayer.exact.length > 0) {
     output += '**⚡ Mechanical Synergies:**\n';
     for (const card of resultsByLayer.exact) {
-      output += formatCardWithSynergyExplanation(card, focusCard, focusCardName);
+      output += formatCardWithSynergyExplanation(card, focusOracle);
     }
     output += '\n';
   }
@@ -141,7 +89,7 @@ export function formatResultsWithSynergyExplanations(
   if (resultsByLayer.thematic.length > 0) {
     output += '**🌟 Thematic Support:**\n';
     for (const card of resultsByLayer.thematic) {
-      output += formatCardWithSynergyExplanation(card, focusCard, focusCardName);
+      output += formatCardWithSynergyExplanation(card, focusOracle);
     }
   }
 

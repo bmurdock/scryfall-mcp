@@ -1,8 +1,12 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { isCardName, priceObservation } from '../services/card-lookup.js';
 import { currentRequestSignal } from '../services/request-context.js';
 import { RateLimitError, ValidationError } from '../types/mcp-types.js';
 import { Color, Rarity, ScryfallCard } from '../types/scryfall-api.js';
 import { normalizeLowercaseString } from '../utils/input-normalization.js';
+import { cardManaValue, cardOracleText, cardTypeLine } from '../utils/card-faces.js';
+import { formatPriceEvidence } from '../utils/formatters.js';
+import { validateSetCode } from '../utils/validators.js';
 import {
   FetchCardsMapResult,
   fetchCardMapWithDiagnostics,
@@ -24,12 +28,15 @@ interface DeckAnalysisParams {
 export interface DeckCardEntry {
   name: string;
   quantity: number;
+  printing?: string;
 }
 
 interface PriceEntry {
   name: string;
   price: number;
   quantity: number;
+  evidence: string;
+  specified: boolean;
 }
 
 interface DeckCompositionAnalysis {
@@ -41,7 +48,8 @@ interface DeckCompositionAnalysis {
   colorBreakdown: Partial<Record<Color, number>>;
   rarityBreakdown: Partial<Record<Rarity, number>>;
   averageCMC: number;
-  expensiveCards: PriceEntry[];
+  quotes: PriceEntry[];
+  unpriced: string[];
   keyCards: string[];
 }
 
@@ -86,7 +94,7 @@ function getExpectedLandCount(format: string | undefined, totalCards: number): n
 }
 
 export function parseDeckListEntries(deckList: string): DeckCardEntry[] {
-  const quantities = new Map<string, number>();
+  const entries = new Map<string, DeckCardEntry>();
   let includeSection = true;
 
   for (const rawLine of deckList.split(/\r?\n/)) {
@@ -104,7 +112,7 @@ export function parseDeckListEntries(deckList: string): DeckCardEntry[] {
       continue;
     }
 
-    const match = line.match(/^(?:(\d+)x?\s+)?(.+?)(?:\s+\([A-Z0-9]+\)\s+[A-Za-z0-9]+)?$/i);
+    const match = line.match(/^(?:(\d+)x?\s+)?(.+?)(?:\s+\(([A-Z0-9]+)\)\s+([^\s/]+))?$/i);
     if (!match) {
       continue;
     }
@@ -115,10 +123,29 @@ export function parseDeckListEntries(deckList: string): DeckCardEntry[] {
       continue;
     }
 
-    quantities.set(cardName, (quantities.get(cardName) || 0) + quantity);
+    const set = match[3]?.toLowerCase();
+    if (set) validateSetCode(set);
+    const printing = set ? set + '/' + match[4] : undefined;
+    const key = JSON.stringify([cardName, printing]);
+    const existing = entries.get(key);
+    if (existing) existing.quantity += quantity;
+    else entries.set(key, { name: cardName, quantity, printing });
   }
 
-  return Array.from(quantities.entries()).map(([name, quantity]) => ({ name, quantity }));
+  return [...entries.values()];
+}
+
+function deckEntryLabel(entry: DeckCardEntry): string {
+  if (!entry.printing) return entry.name;
+  const [set, number] = entry.printing.split('/');
+  return `${entry.name} (${set.toUpperCase()}) ${number}`;
+}
+
+function matchesPrintingName(card: ScryfallCard, name: string): boolean {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/’/g, "'").replace(/\s*\/{2,}\s*/g, ' // ');
+  const expected = normalize(name);
+  return [card, ...card.card_faces ?? []].some(face =>
+    normalize(face.name) === expected || (face.printed_name && normalize(face.printed_name) === expected));
 }
 
 /**
@@ -134,7 +161,7 @@ export class AnalyzeDeckCompositionTool {
       deck_list: {
         type: 'string',
         maxLength: MAX_DECK_LIST_BYTES,
-        description: 'Deck list with one card per line, optionally prefixed by a quantity (Arena headers and set suffixes are accepted)'
+        description: 'Deck list with one card per line, optionally prefixed by a quantity. Arena (SET) number suffixes select exact printings.'
       },
       format: {
         type: 'string',
@@ -234,7 +261,7 @@ export class AnalyzeDeckCompositionTool {
         return {
           content: [{
             type: 'text',
-            text: 'Unable to fetch data for any cards in the deck list. Please check card names and try again.'
+            text: 'Unable to fetch data for any cards in the deck list. Check names and printings. ' + deckEntries.map(deckEntryLabel).join(', ')
           }],
           isError: true
         };
@@ -255,7 +282,7 @@ export class AnalyzeDeckCompositionTool {
         analyzedCardNames: cardData.size,
         totalCardNames: deckEntries.length,
         fuzzyResolutions: fetchResult.fuzzyResolutions,
-        unresolvedEntries: deckEntries.filter(entry => fetchResult.notFound.includes(entry.name)),
+        unresolvedEntries: deckEntries.filter(entry => fetchResult.notFound.includes(entry.printing ?? entry.name)),
         recommendationsOmitted,
       });
       
@@ -298,7 +325,7 @@ export class AnalyzeDeckCompositionTool {
   private validateDeckEntries(deckEntries: DeckCardEntry[]): void {
     if (deckEntries.length > MAX_UNIQUE_CARD_NAMES) {
       throw new ValidationError(
-        `Deck list cannot contain more than ${MAX_UNIQUE_CARD_NAMES} unique card names`
+        `Deck list cannot contain more than ${MAX_UNIQUE_CARD_NAMES} unique card names or printings`
       );
     }
 
@@ -326,7 +353,7 @@ export class AnalyzeDeckCompositionTool {
   private async fetchCardData(deckEntries: DeckCardEntry[]): Promise<FetchCardsMapResult> {
     return fetchCardMapWithDiagnostics(
       this.scryfallClient,
-      deckEntries.map(({ name }) => name),
+      [...new Set(deckEntries.map(entry => entry.printing ?? entry.name))],
       { match: 'exact', fallbackToFuzzy: true, cacheType: 'card_prices' }
     );
   }
@@ -349,7 +376,8 @@ export class AnalyzeDeckCompositionTool {
       colorBreakdown: {},
       rarityBreakdown: {},
       averageCMC: 0,
-      expensiveCards: [],
+      quotes: [],
+      unpriced: [],
       keyCards: []
     };
 
@@ -358,16 +386,18 @@ export class AnalyzeDeckCompositionTool {
     
     // Analyze each card
     for (const entry of deckEntries) {
-      const card = cardData.get(entry.name);
+      const card = cardData.get(entry.printing ?? entry.name);
       if (!card) continue;
+      if (entry.printing && !matchesPrintingName(card, entry.name)) {
+        throw new ValidationError(`Printing ${entry.printing} is "${card.name}". Check the supplied name "${entry.name}".`);
+      }
 
       const quantity = entry.quantity;
       analysis.totalCards += quantity;
-      const cmc = card.cmc || 0;
-      const faceTypes = (card.type_line ?? '').split(' // ').map(faceTypeWords);
+      const cmc = cardManaValue(card);
+      const faceTypes = cardTypeLine(card).split(' // ').map(faceTypeWords);
       const colors = card.color_identity || [];
       const rarity = card.rarity || 'common';
-      const price = parseFloat(card.prices?.usd || '0');
       
       // Mana curve
       analysis.manaCurve[cmc] = (analysis.manaCurve[cmc] || 0) + quantity;
@@ -400,21 +430,25 @@ export class AnalyzeDeckCompositionTool {
       // Rarity breakdown
       analysis.rarityBreakdown[rarity] = (analysis.rarityBreakdown[rarity] || 0) + quantity;
       
-      // Expensive cards (>$5)
-      if (price > 5) {
-        analysis.expensiveCards.push({ name: card.name, price, quantity });
+      const price = card.prices?.usd ? Number(card.prices.usd) : NaN;
+      const evidence = formatPriceEvidence(card);
+      if (Number.isFinite(price) && !priceObservation(card).expired) {
+        analysis.quotes.push({
+          name: card.name, quantity, price, evidence, specified: !!entry.printing || !isCardName(entry.name),
+        });
+      } else {
+        analysis.unpriced.push(card.name + (evidence ? ' (' + evidence + ')' : ''));
       }
       
       // Key cards (mythic/rare with relevant abilities)
-      if ((rarity === 'mythic' || rarity === 'rare') && card.oracle_text) {
+      if ((rarity === 'mythic' || rarity === 'rare') && cardOracleText(card) && !analysis.keyCards.includes(card.name)) {
         analysis.keyCards.push(card.name);
       }
     }
     
     analysis.averageCMC = nonlandCount > 0 ? totalCMC / nonlandCount : 0;
     
-    // Sort expensive cards by price
-    analysis.expensiveCards.sort((a, b) => b.price - a.price);
+    analysis.quotes.sort((a, b) => b.price - a.price);
     
     return analysis;
   }
@@ -460,9 +494,10 @@ export class AnalyzeDeckCompositionTool {
     }
     
     // Expensive cards warning
-    if (analysis.expensiveCards.length > 5) {
-      const totalCost = analysis.expensiveCards.reduce((sum, card) => sum + (card.price * card.quantity), 0);
-      recommendations.push(`💰 Deck contains ${analysis.expensiveCards.length} expensive cards (total: $${totalCost.toFixed(2)})`);
+    const expensive = analysis.quotes.filter(card => card.price > 5);
+    if (expensive.length > 5) {
+      const totalCost = expensive.reduce((sum, card) => sum + (card.price * card.quantity), 0);
+      recommendations.push(`💰 Deck contains ${expensive.length} expensive cards (total: $${totalCost.toFixed(2)})`);
     }
     
     return recommendations;
@@ -492,7 +527,7 @@ export class AnalyzeDeckCompositionTool {
     if (warnings?.unresolvedEntries.length) {
       response += `⚠️ **Cards not found:**\n`;
       for (const entry of warnings.unresolvedEntries) {
-        response += `• ${entry.quantity}x ${entry.name}\n`;
+        response += `• ${entry.quantity}x ${deckEntryLabel(entry)}\n`;
       }
       response += '\n';
     }
@@ -560,13 +595,18 @@ export class AnalyzeDeckCompositionTool {
       response += '\n';
     }
     
-    // Expensive cards
-    if (analysis.expensiveCards.length > 0) {
-      response += `💰 **Most Expensive Cards:**\n`;
-      for (const card of analysis.expensiveCards.slice(0, 5)) {
-        response += `• ${card.quantity}x ${card.name}: $${card.price.toFixed(2)} each\n`;
+    const shown = analysis.quotes.filter((card, index) => card.specified || (index < 5 && card.price > 5));
+    if (shown.length > 0) {
+      response += '💰 **Requested printings and top prices over $5 (USD, nonfoil)**\n';
+      for (const card of shown) {
+        const source = card.specified ? 'requested printing' : 'name-based estimate';
+        const evidence = [source, card.evidence].filter(Boolean).join(' · ');
+        response += `• ${card.quantity}x ${card.name}: $${card.price.toFixed(2)} each (${evidence})\n`;
       }
       response += '\n';
+    }
+    if (analysis.unpriced.length) {
+      response += 'USD price unavailable for ' + analysis.unpriced.join(', ') + '.\n\n';
     }
     
     // Key cards

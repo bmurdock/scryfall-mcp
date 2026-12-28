@@ -2,6 +2,35 @@ import { describe, expect, it } from 'vitest';
 import { QueryRulesTool } from '../src/tools/query-rules.js';
 
 describe('QueryRulesTool regressions', () => {
+  it.each([
+    ['What does flying do?', '702.9. Flying'],
+    ['How does first strike work?', '702.7. First Strike'],
+    ['What is trample?', '702.19. Trample'],
+    ['What does rule 702.9a mean?', '702.9a Flying is an evasion ability.'],
+    ['702.9a.', '702.9a Flying is an evasion ability.'],
+    ['What is commander tax?', '903.8.'],
+  ])('prefers the rules definition for %s', async (query, expected) => {
+    const result = await new QueryRulesTool().execute({ query, context_lines: 1 });
+    const hits = result.content[0].text.split('\n').filter(line => line.startsWith('>>> '));
+    expect(hits[0]).toContain('>>> ' + expected);
+    if (expected === '702.9. Flying') expect(hits[2]).toContain('702.9b A creature with flying');
+  });
+
+  it('keeps subrules but excludes longer numbers with the same prefix', async () => {
+    const result = await new QueryRulesTool().execute({ query: '702.9', section: '702', context_lines: 1 });
+    const hits = result.content[0].text.split('\n').filter(line => line.startsWith('>>> '));
+    expect(hits.slice(0, 4).map(hit => hit.split(' ')[1])).toEqual(['702.9.', '702.9a', '702.9b', '702.9c']);
+    expect(hits.join('\n')).not.toMatch(/702\.9\d/);
+  });
+
+  it('respects literal phrases and section filters even for natural questions', async () => {
+    const tool = new QueryRulesTool();
+    const query = 'What does flying do?';
+    expect((await tool.execute({ query, exact_match: true })).content[0].text).toContain('No rules found');
+    expect((await tool.execute({ query, section: '509' })).content[0].text).not.toContain('Section 702');
+    expect((await tool.execute({ query: '???' })).content[0].text).not.toMatch(/Found [1-9]\d{3,} rules/);
+  });
+
   it.each(['601.2', '704.5', '601.2f', '702.2', '704'])(
     'puts the numbered definition before references to %s', async query => {
       const { content } = await new QueryRulesTool().execute({ query, context_lines: 1 });

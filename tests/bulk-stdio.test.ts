@@ -7,7 +7,7 @@ it('reads a snapshot above the default stdio message limit end to end and keeps 
     "import { createConfiguredServer } from './src/server.ts';",
     "import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';",
     "const { sdkServer, appServer } = await createConfiguredServer();",
-    "appServer.scryfallClient.getBulkDataInfo = async () => [{ type: 'oracle_cards', updated_at: '2026-04-19T00:00:00Z' }];",
+    "appServer.scryfallClient.getBulkDataInfo = async () => [{ type: 'oracle_cards', updated_at: '2026-04-19T00:00:00Z', jsonl_download_uri: 'https://data.scryfall.io/test.jsonl.gz' }];",
     "appServer.scryfallClient.streamBulkData = async function* () {",
     "  for (let i = 0; i < 600; ++i) yield { object: 'card', name: 'Card ' + i, id: String(i), oracle_text: 'x'.repeat(19000) };",
     "};",

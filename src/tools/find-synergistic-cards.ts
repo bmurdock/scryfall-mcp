@@ -1,4 +1,5 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { currentRequestSignal } from '../services/request-context.js';
 import { validateCount } from '../utils/validators.js';
 import { RateLimitError, ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
 import { MagicFormat, ScryfallCard } from '../types/scryfall-api.js';
@@ -198,6 +199,7 @@ export class FindSynergisticCardsTool {
       );
       const allResults = primarySearch.results;
       let failedSearches = primarySearch.failedSearches;
+      let queryCount = primaryQueries.length;
 
       // A long theme must not consume its own fallback budget.
       if (allResults.length === 0) {
@@ -205,6 +207,7 @@ export class FindSynergisticCardsTool {
           ? candidates.filter(candidate => candidate.fallback)
           : getFallbackQueries(params.focus_card, buildBaseQuery(params)).map(query => ({ query, layer: 'thematic' }));
         const fallbackQueries = this.prioritizeQueries(fallbackCandidates, MAX_FALLBACK_QUERY_CANDIDATES);
+        queryCount += fallbackQueries.length;
         const fallbackSearch = await this.searchQueries(
           fallbackQueries, params, focusCard, filteredPrintings
         );
@@ -225,7 +228,11 @@ export class FindSynergisticCardsTool {
       }
       responseText += ':\n\n';
 
-      if (finalResults.length === 0) {
+      if (queryCount === 0) {
+        responseText += 'No supported search pattern matched the focus card. No candidate search was run. Try a specific ability or theme.';
+      } else if (failedSearches === queryCount) {
+        return { content: [{ type: 'text', text: 'All candidate searches failed. Please retry.' }], isError: true };
+      } else if (finalResults.length === 0) {
         responseText += `No synergistic cards found for "${params.focus_card}"`;
         if (params.format) {
           responseText += ` in ${params.format}`;
@@ -238,7 +245,7 @@ export class FindSynergisticCardsTool {
           has_more: false,
           data: finalResults
         };
-        responseText += formatResultsWithSynergyExplanations(mockSearchResponse, focusCard, params.focus_card);
+        responseText += formatResultsWithSynergyExplanations(mockSearchResponse, focusCard);
       }
 
       if (failedSearches > 0) {
@@ -367,6 +374,7 @@ export class FindSynergisticCardsTool {
           });
         }
       } catch (error) {
+        currentRequestSignal()?.throwIfAborted();
         if (
           error instanceof RateLimitError ||
           (error instanceof ScryfallAPIError && (error.status === 429 || error.status >= 500))

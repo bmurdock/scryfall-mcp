@@ -148,6 +148,7 @@ export class ScryfallMCPServer {
           title: tool.title,
           description: tool.description,
           inputSchema: tool.inputSchema,
+          outputSchema: tool.outputSchema,
           annotations: tool.annotations,
           _meta: tool._meta,
         })),

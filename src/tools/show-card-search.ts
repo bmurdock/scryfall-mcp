@@ -1,5 +1,7 @@
 import { ScryfallClient } from "../services/scryfall-client.js";
 import { ScryfallCard } from "../types/scryfall-api.js";
+import { widgetOutput } from "../types/tool-outputs.js";
+import { cardManaCost, cardTypeLine } from "../utils/card-faces.js";
 import { RateLimitError, SearchCardsParams, ScryfallAPIError, ValidationError } from "../types/mcp-types.js";
 import { sanitizeQuery } from "../utils/query-sanitizer.js";
 import { validateScryfallQuery } from "../utils/validators.js";
@@ -29,8 +31,8 @@ function toWidgetCard(card: ScryfallCard): WidgetCard {
   return {
     id: card.id,
     name: card.name,
-    manaCost: card.mana_cost,
-    typeLine: card.type_line,
+    manaCost: cardManaCost(card) || undefined,
+    typeLine: cardTypeLine(card),
     set: card.set.toUpperCase(),
     rarity: card.rarity,
     imageUrl: imageUrlForCard(card),
@@ -44,6 +46,7 @@ function toWidgetCard(card: ScryfallCard): WidgetCard {
  */
 export class ShowCardSearchTool {
   readonly name = "show_card_search";
+  readonly outputSchema = widgetOutput;
   readonly title = "Show Card Search";
   readonly description =
     "Use this when the user wants an interactive visual grid of Magic: The Gathering cards from a Scryfall search.";

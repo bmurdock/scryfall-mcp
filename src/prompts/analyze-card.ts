@@ -1,6 +1,6 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCardIdentifier } from '../utils/validators.js';
-import { formatCard, formatPromptPrice } from '../utils/formatters.js';
+import { formatCard, formatPromptPrice, playableLegalities } from '../utils/formatters.js';
 import { ScryfallAPIError, ValidationError, RateLimitError } from '../types/mcp-types.js';
 
 /**
@@ -83,7 +83,7 @@ ${legality === 'restricted' ? '- Respect the one-copy restriction in all deckbui
 - Assess mana efficiency and tempo impact
 
 ### 2. Format Legality and Strategic Positioning
-- Current legal formats: ${Object.entries(formattedCard.legalities).map(([fmt, status]) => `${fmt}: ${status}`).join(', ')}
+- Current legal formats: ${Object.entries(playableLegalities(formattedCard.legalities)).map(([fmt, status]) => `${fmt}: ${status}`).join(', ')}
 ${playable ? `- Likely roles and archetypes in ${format}, clearly labeled as analysis` : '- Identify legal substitutes if verifiable.'}
 - Relevant strengths and constraints implied by the card text
 

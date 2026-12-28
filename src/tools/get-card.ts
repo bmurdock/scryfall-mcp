@@ -4,7 +4,8 @@ import {
   validateCardIdentifier 
 } from '../utils/validators.js';
 import { sanitizeCardIdentifier } from '../utils/query-sanitizer.js';
-import { formatCardDetails } from '../utils/formatters.js';
+import { formatCard, formatCardDetails } from '../utils/formatters.js';
+import { cardOutput } from '../types/tool-outputs.js';
 import { 
   ScryfallAPIError, 
   ValidationError,
@@ -13,12 +14,14 @@ import {
 } from '../types/mcp-types.js';
 import { generateRequestId } from '../types/mcp-errors.js';
 import { SCRYFALL_LANGUAGE_CODES } from '../utils/scryfall-languages.js';
+import { SET_CODE } from '../utils/card-identity.js';
 
 /**
  * MCP Tool for retrieving a single Magic: The Gathering card
  */
 export class GetCardTool {
   readonly name = 'get_card';
+  readonly outputSchema = cardOutput;
   readonly description = 'Get detailed information about a specific Magic: The Gathering card by name, set code+number, or Scryfall ID';
   
   readonly inputSchema = {
@@ -30,8 +33,8 @@ export class GetCardTool {
       },
       set: {
         type: 'string',
-        description: '3-letter set code for disambiguation when using card name',
-        pattern: '^[a-zA-Z0-9]{3,4}$'
+        description: '3–8 character alphanumeric set code for disambiguating a card name',
+        pattern: SET_CODE.source
       },
       lang: {
         type: 'string',
@@ -85,9 +88,11 @@ export class GetCardTool {
       }
 
       // Format detailed card information
-      const responseText = formatCardDetails(card, params.include_image, params.face);
+      const structuredContent = formatCard(card, params.include_image, params.face);
+      const responseText = formatCardDetails(card, structuredContent);
 
       return {
+        structuredContent,
         content: [
           {
             type: 'text',

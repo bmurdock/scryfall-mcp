@@ -1,6 +1,7 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateRandomCardParams } from '../utils/validators.js';
-import { formatCardDetails } from '../utils/formatters.js';
+import { formatCard, formatCardDetails } from '../utils/formatters.js';
+import { cardOutput } from '../types/tool-outputs.js';
 import { 
   ScryfallAPIError, 
   ValidationError,
@@ -13,6 +14,7 @@ import { RandomCardParams } from '../types/mcp-types.js';
  */
 export class RandomCardTool {
   readonly name = 'random_card';
+  readonly outputSchema = cardOutput;
   readonly description = 'Get a random Magic: The Gathering card, optionally filtered by format or search criteria';
   
   readonly inputSchema = {
@@ -162,7 +164,8 @@ export class RandomCardTool {
       const card = await this.scryfallClient.getRandomCard(query || undefined);
 
       // Format detailed card information
-      const responseText = formatCardDetails(card, true);
+      const structuredContent = formatCard(card);
+      const responseText = formatCardDetails(card, structuredContent);
 
       // Add context about the randomization
       let contextNote = '\n\n---\n*This is a randomly selected card';
@@ -193,6 +196,7 @@ export class RandomCardTool {
       contextNote += '.*';
 
       return {
+        structuredContent,
         content: [
           {
             type: 'text',

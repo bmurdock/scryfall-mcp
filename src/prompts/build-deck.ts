@@ -1,7 +1,7 @@
 import { defaultDeckSize } from '../utils/deck-size.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCardIdentifier } from '../utils/validators.js';
-import { formatCard, formatPromptPrice } from '../utils/formatters.js';
+import { COLORLESS_BRAWL_LANDS, formatBrawlCardPool, formatCard, formatPromptPrice } from '../utils/formatters.js';
 import { ScryfallAPIError, ValidationError, RateLimitError } from '../types/mcp-types.js';
 
 /**
@@ -60,7 +60,6 @@ export class BuildDeckPrompt {
       validateCardIdentifier(cardIdentifier);
       const card = await this.scryfallClient.getCard({ identifier: cardIdentifier });
 
-      // The display formatter intentionally omits banned and not_legal statuses.
       const formatLegality = card.legalities && Object.hasOwn(card.legalities, format)
         ? card.legalities[format as keyof typeof card.legalities]
         : undefined;
@@ -185,13 +184,12 @@ ${format === 'commander' ? `
 - Social contract considerations
 ` : ''}
 
-${['brawl', 'standardbrawl'].includes(format) ? `
+${format === 'brawl' || format === 'standardbrawl' ? `
 ## Brawl-Specific Considerations
 - Arena meta and digital considerations
 - Singleton deck construction constraints
-- Commander color identity restrictions
-- ${format === 'brawl' ? 'Historic' : 'Standard'} card pool (${deckSize} cards)
-- Arena-only card availability requirement
+- Follow the commander's color identity.${formattedCard.color_identity?.length === 0 ? ' ' + COLORLESS_BRAWL_LANDS : ''}
+- Card pool: ${formatBrawlCardPool(format)}
 - Best-of-one gameplay optimization
 ` : ''}
 

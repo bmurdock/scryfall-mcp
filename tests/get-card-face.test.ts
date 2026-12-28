@@ -126,18 +126,58 @@ describe("GetCardTool face handling", () => {
     expect(tool.inputSchema.properties.lang.enum).toContain(lang);
   });
 
-  it("accepts four-character set codes advertised by the tool schema", async () => {
+  it.each(["M11", "abcd", "plg25", "12345678"])("accepts set code %s in discovery and lookup", async set => {
     const getCard = vi.fn().mockResolvedValue(createDoubleFacedCard());
     const tool = new GetCardTool({ getCard } as never);
 
     const result = await tool.execute({
       identifier: "Front Name",
-      set: "abcd",
+      set,
       include_image: false,
     });
 
     expect(result.isError).toBeUndefined();
-    expect(getCard).toHaveBeenCalledWith(expect.objectContaining({ set: "abcd" }));
+    expect(set).toMatch(new RegExp(tool.inputSchema.properties.set.pattern));
+    expect(getCard).toHaveBeenCalledWith(expect.objectContaining({ set: set.toLowerCase() }));
+  });
+
+  it.each(["ab", "123456789", "plg-25"])("rejects set code %s in discovery and lookup", async set => {
+    const getCard = vi.fn();
+    const tool = new GetCardTool({ getCard } as never);
+    expect(set).not.toMatch(new RegExp(tool.inputSchema.properties.set.pattern));
+    expect((await tool.execute({ identifier: "Front Name", set })).isError).toBe(true);
+    expect(getCard).not.toHaveBeenCalled();
+  });
+
+  it("keeps front stats off an Adventure and labels same-side parts by name", async () => {
+    const card = {
+      ...createDoubleFacedCard(), name: "Bonecrusher Giant // Stomp", layout: "adventure",
+      mana_cost: "{2}{R} // {1}{R}", power: "4", toughness: "3",
+      type_line: "Creature — Giant // Instant — Adventure",
+      card_faces: [
+        { name: "Bonecrusher Giant", type_line: "Creature — Giant", mana_cost: "{2}{R}", power: "4", toughness: "3", oracle_text: "Giant text." },
+        { name: "Stomp", type_line: "Instant — Adventure", mana_cost: "{1}{R}", oracle_text: "Damage can't be prevented this turn." },
+      ],
+    };
+    const tool = new GetCardTool({ getCard: async () => card } as never);
+    const both = await tool.execute({ identifier: "Bonecrusher Giant" });
+    expect(both.content[0].text).toContain("Stomp: Damage can't be prevented");
+    const spell = await tool.execute({ identifier: "Bonecrusher Giant", face: "back" });
+    expect(spell.structuredContent).toMatchObject({ type_line: "Instant — Adventure", mana_cost: "{1}{R}" });
+    expect(spell.structuredContent?.power).toBeUndefined();
+    expect(spell.structuredContent?.toughness).toBeUndefined();
+    expect(spell.content[0].text).not.toContain("4/3");
+  });
+
+  it("preserves translated names supplied only on individual faces", async () => {
+    const card = createDoubleFacedCard();
+    card.card_faces![0].printed_name = "Vorderseite";
+    card.card_faces![1].printed_name = "Rückseite";
+    const tool = new GetCardTool({ getCard: async () => ({ ...card, lang: "de" }) } as never);
+    const result = await tool.execute({ identifier: card.name, lang: "de" });
+    expect(result.structuredContent?.printed_name).toBe("Vorderseite // Rückseite");
+    const back = await tool.execute({ identifier: card.name, lang: "de", face: "back" });
+    expect(back.structuredContent?.printed_name).toBe("Rückseite");
   });
 
   it("formats only the requested back face when face is back", async () => {

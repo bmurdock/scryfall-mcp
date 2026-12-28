@@ -46,7 +46,9 @@ export function buildBaseQuery(mappings: ConceptMapping[]): string {
       const prefix = negation ? '-' : '';
       const join = comparison ?? (NUMERIC_OPERATORS.has(operator) ? '=' : ':');
       const quote = clauseFamily(operator) === 'o' && (multipleOracleTerms || /\s/.test(value));
-      return prefix + operator + join + (quote ? JSON.stringify(value) : value);
+      // Group these with other type choices, but use Scryfall's categories instead of type-line text.
+      const field = operator === 't' && (value === 'spell' || value === 'permanent') ? 'is' : operator;
+      return prefix + field + join + (quote ? JSON.stringify(value) : value);
     });
     return tokens.length > 1 ? '(' + tokens.join(' OR ') + ')' : tokens[0];
   }).join(' ');

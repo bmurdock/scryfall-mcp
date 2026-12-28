@@ -262,10 +262,10 @@ describe('F06: composition metrics', () => {
 
   it('keeps every card in the batch curve, including fractional and high mana values', () => {
     const result = analyzeComposition([0.5, 7, 8, 15].map(cmc => card(`Card ${cmc}`, cmc, 'Creature')));
-    expect(result).toContain('- 0.5: 1 cards');
+    expect(result).toContain('- 0.5: 1 card\n');
     expect(result).toContain('- 7+: 3 cards');
     expect(result).not.toContain('- 8+');
-    const displayedCount = [...result.matchAll(/^- [\d.+]+: (\d+) cards$/gm)]
+    const displayedCount = [...result.matchAll(/^- [\d.+]+: (\d+) cards?$/gm)]
       .reduce((total, match) => total + Number(match[1]), 0);
     expect(displayedCount).toBe(4);
   });

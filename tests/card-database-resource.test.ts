@@ -101,11 +101,9 @@ function createBulkInfo(updatedAt: string): BulkDataInfo {
     updated_at: updatedAt,
     uri: "https://api.scryfall.com/bulk-data/bulk-id",
     name: "Oracle Cards",
-    description: "A JSON file containing one Scryfall card object for each Oracle ID on Scryfall.",
-    size: 1024,
-    download_uri: "https://data.scryfall.io/oracle-cards/oracle-cards-2026-04-19.json",
-    content_type: "application/json",
-    content_encoding: "gzip",
+    description: "A compressed JSON Lines file of Oracle cards.",
+    compressed_size: 1024,
+    jsonl_download_uri: "https://data.scryfall.io/oracle-cards/oracle-cards-20260419000000.jsonl.gz",
   };
 }
 

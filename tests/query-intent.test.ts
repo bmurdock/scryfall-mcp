@@ -19,6 +19,12 @@ async function build(natural_query: string, options = {}, responses: (number | E
 
 describe('player questions with mandatory qualifiers', () => {
   it.each([
+    ['green creature spells under $5', 'c:g t:creature is:spell usd<5'],
+    ['noncreature spells', 'is:spell -t:creature'],
+    ['permanent spells', 'is:spell is:permanent'],
+    ['nonpermanent spells', 'is:spell -is:permanent'],
+    ['red permanents', 'c:r is:permanent'],
+    ['instants or permanents', '(t:instant OR is:permanent)'],
     ['non-legendary creatures', 't:creature -t:legendary'],
     ['no basic lands', 't:land -t:basic'],
     ['blue creatures with no flying', 'c:u t:creature -kw:flying'],

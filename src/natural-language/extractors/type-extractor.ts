@@ -44,10 +44,10 @@ export class TypePatternEngine {
     ['battles', { type: 'battle', confidence: 0.98 }],
     
     // Synonyms and common terms
-    ['spell', { type: 'instant OR sorcery', confidence: 0.85 }],
-    ['spells', { type: 'instant OR sorcery', confidence: 0.85 }],
-    ['permanent', { type: 'creature OR artifact OR enchantment OR planeswalker OR land', confidence: 0.80 }],
-    ['permanents', { type: 'creature OR artifact OR enchantment OR planeswalker OR land', confidence: 0.80 }],
+    ['spell', { type: 'spell', confidence: 0.95 }],
+    ['spells', { type: 'spell', confidence: 0.95 }],
+    ['permanent', { type: 'permanent', confidence: 0.95 }],
+    ['permanents', { type: 'permanent', confidence: 0.95 }],
     ['nonland', { type: '-t:land', confidence: 0.85 }],
     ['non-land', { type: '-t:land', confidence: 0.85 }],
     ['noncreature', { type: '-t:creature', confidence: 0.85 }],

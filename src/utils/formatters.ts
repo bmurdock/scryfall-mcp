@@ -1,11 +1,38 @@
-import { ScryfallCard, ScryfallSet, ScryfallSearchResponse, Legalities } from '../types/scryfall-api.js';
+import { ScryfallCard, ScryfallSet, ScryfallSearchResponse } from '../types/scryfall-api.js';
+import { cardManaCost, cardOracleText, cardTypeLine } from './card-faces.js';
+import { cardOracleId } from './card-identity.js';
 import { FormattedCard, FormattedSearchResult, FormattedSet } from '../types/mcp-types.js';
 import { priceObservation } from '../services/card-lookup.js';
+
+export function formatBrawlCardPool(format: 'brawl' | 'standardbrawl'): string {
+  const label = format === 'brawl' ? 'Brawl' : 'Standard Brawl';
+  return label + '-legal cards available on Arena (`f:' + format + ' game:arena`)';
+}
+
+export const COLORLESS_BRAWL_LANDS =
+  'With a colorless commander, you may include any number of basic lands of one basic land type (rule 903.12e).';
 
 export function formatPriceEvidence(card: ScryfallCard): string {
   const { fetchedAt } = priceObservation(card);
   const printing = card.set && card.collector_number ? card.set.toUpperCase() + ' #' + card.collector_number : card.set_name;
   return [printing, fetchedAt && 'retrieved ' + fetchedAt].filter(Boolean).join(' · ');
+}
+
+export function formatPrinting(card: ScryfallCard) {
+  const printedName = card.printed_name ?? (card.card_faces?.some(face => face.printed_name)
+    ? card.card_faces.map(face => face.printed_name ?? face.name).join(' // ') : undefined);
+  return {
+    id: card.id, oracle_id: cardOracleId(card), scryfall_uri: card.scryfall_uri,
+    name: card.name, printed_name: printedName, lang: card.lang,
+    set: card.set, collector_number: card.collector_number,
+    price_fetched_at: priceObservation(card).fetchedAt,
+  };
+}
+
+function printingLabel(card: FormattedCard): string {
+  const set = card.set && card.collector_number ? card.set.toUpperCase() + ' #' + card.collector_number : undefined;
+  const printed = card.printed_name !== card.name ? card.printed_name : undefined;
+  return [set, card.lang, printed].filter(Boolean).join(' · ');
 }
 
 export function formatPromptPrice(card: ScryfallCard): string {
@@ -41,31 +68,27 @@ function selectCardFace(card: ScryfallCard, face?: CardFaceSelection) {
 export function formatCard(card: ScryfallCard, includeImage = true, face?: CardFaceSelection): FormattedCard {
   const selectedFace = selectCardFace(card, face);
   const mainFace = selectedFace || card.card_faces?.[0] || card;
-  const name = selectedFace
-    ? selectedFace.name
-    : card.card_faces?.length
-      ? card.card_faces.map(cardFace => cardFace.name).join(' // ')
-      : card.name;
+  const printing = formatPrinting(card);
   const arenaId = (card as ScryfallCard & { arena_id?: number }).arena_id;
   
   return {
-    name,
-    mana_cost: mainFace.mana_cost || card.mana_cost,
-    type_line: mainFace.type_line || card.type_line,
+    ...printing,
+    name: selectedFace?.name ?? printing.name,
+    printed_name: selectedFace ? selectedFace.printed_name : printing.printed_name,
+    mana_cost: selectedFace ? selectedFace.mana_cost : cardManaCost(card) || undefined,
+    type_line: selectedFace?.type_line ?? cardTypeLine(card),
     oracle_text: formatOracleText(card, selectedFace),
-    power: mainFace.power || card.power,
-    toughness: mainFace.toughness || card.toughness,
+    power: mainFace.power,
+    toughness: mainFace.toughness,
     set_name: card.set_name,
-    set: card.set,
-    collector_number: card.collector_number,
     arena_id: arenaId,
     rarity: card.rarity,
     prices: priceObservation(card).expired ? {} : {
-      usd: card.prices.usd,
-      eur: card.prices.eur,
-      tix: card.prices.tix
+      usd: card.prices.usd ?? null,
+      eur: card.prices.eur ?? null,
+      tix: card.prices.tix ?? null
     },
-    legalities: formatLegalities(card.legalities),
+    legalities: { ...card.legalities },
     image_url: includeImage ? getCardImageUrl(card, selectedFace) : undefined,
     color_identity: card.color_identity,
     games: card.games
@@ -82,11 +105,13 @@ function formatOracleText(
   if (selectedFace) {
     return selectedFace.oracle_text;
   }
+  if (card.layout === 'reversible_card') return cardOracleText(card) || undefined;
 
   if (card.card_faces && card.card_faces.length > 0) {
     return card.card_faces
       .map((face, index) => {
-        const faceLabel = index === 0 ? 'Front' : 'Back';
+        const faceLabel = ['split', 'adventure', 'prepare', 'flip'].includes(card.layout)
+          ? face.name : index === 0 ? 'Front' : 'Back';
         return `${faceLabel}: ${face.oracle_text || '(No text)'}`;
       })
       .join('\n\n');
@@ -101,9 +126,7 @@ function getCardImageUrl(
   card: ScryfallCard,
   selectedFace?: NonNullable<ScryfallCard['card_faces']>[number]
 ): string | undefined {
-  if (selectedFace?.image_uris) {
-    return selectedFace.image_uris.normal;
-  }
+  if (selectedFace) return selectedFace.image_uris?.normal ?? card.image_uris?.normal;
 
   // Prefer card-level image, fall back to first face
   const imageUris = card.image_uris || card.card_faces?.[0]?.image_uris;
@@ -113,7 +136,7 @@ function getCardImageUrl(
 /**
  * Formats legalities object to a more readable format
  */
-function formatLegalities(legalities: Legalities): Record<string, string> {
+export function playableLegalities(legalities: Record<string, string>): Record<string, string> {
   const formatted: Record<string, string> = {};
   
   // Only include formats where the card is legal or restricted
@@ -130,16 +153,19 @@ function formatLegalities(legalities: Legalities): Record<string, string> {
  * Formats search results for text display
  */
 export function formatSearchResultsAsText(
-  searchResponse: ScryfallSearchResponse,
+  searchResponse: ScryfallSearchResponse | FormattedSearchResult,
   currentPage = 1,
   pageSize = 20,
   options: { allowPageNavigation?: boolean } = {}
 ): string {
-  const { total_cards, has_more, data: cards, warnings } = searchResponse;
+  const { total_cards, has_more, warnings } = searchResponse;
   const allowPageNavigation = options.allowPageNavigation ?? true;
-  const displayed = Array.isArray(cards) ? cards.slice(0, Math.max(0, pageSize)) : [];
+  const limit = Math.max(0, pageSize);
+  const displayed = 'cards' in searchResponse
+    ? searchResponse.cards.slice(0, limit)
+    : searchResponse.data.slice(0, limit).map(card => formatCard(card, false));
   
-  let result = `Found ${total_cards ?? cards.length} card${(total_cards ?? cards.length) !== 1 ? 's' : ''}`;
+  let result = `Found ${total_cards ?? displayed.length} card${(total_cards ?? displayed.length) !== 1 ? 's' : ''}`;
   
   if (allowPageNavigation && has_more && total_cards) {
     const totalPages = Math.ceil(total_cards / pageSize);
@@ -177,8 +203,7 @@ export function formatSearchResultsAsText(
 /**
  * Formats a single card for text display
  */
-function formatCardAsText(card: ScryfallCard, index?: number): string {
-  const formatted = formatCard(card, false);
+function formatCardAsText(formatted: FormattedCard, index?: number): string {
   let result = '';
   
   if (index) {
@@ -198,6 +223,8 @@ function formatCardAsText(card: ScryfallCard, index?: number): string {
   }
   
   result += `\n   *${formatted.set_name}* - ${formatted.rarity}`;
+  const printing = printingLabel(formatted);
+  if (printing) result += ' · ' + printing;
   
   if (formatted.prices.usd) {
     result += ` - $${formatted.prices.usd}`;
@@ -242,9 +269,7 @@ export function formatSearchResultsAsJson(
 /**
  * Formats a single card for detailed display
  */
-export function formatCardDetails(card: ScryfallCard, includeImage = true, face?: CardFaceSelection): string {
-  const formatted = formatCard(card, includeImage, face);
-  
+export function formatCardDetails(card: ScryfallCard, formatted = formatCard(card)): string {
   let result = `# ${formatted.name}\n\n`;
   
   if (formatted.mana_cost) {
@@ -262,6 +287,8 @@ export function formatCardDetails(card: ScryfallCard, includeImage = true, face?
   }
   
   result += `\n**Set:** ${formatted.set_name}\n`;
+  const printing = printingLabel(formatted);
+  if (printing) result += '**Printing:** ' + printing + '\n';
   result += `**Rarity:** ${formatted.rarity}\n`;
   if (card.artist) {
     result += `**Artist:** ${card.artist}\n`;
@@ -285,7 +312,7 @@ export function formatCardDetails(card: ScryfallCard, includeImage = true, face?
   }
   
   // Legalities
-  const legalFormats = Object.entries(formatted.legalities)
+  const legalFormats = Object.entries(playableLegalities(formatted.legalities))
     .map(([format, legality]) => `${format}: ${legality}`)
     .join(', ');
   

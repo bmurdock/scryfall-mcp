@@ -1,5 +1,6 @@
 import { expectLog } from "./helpers/expected-logs.js";
 import { readdir } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,8 @@ import { ScryfallClient } from '../src/services/scryfall-client.js';
 import { CacheService } from '../src/services/cache-service.js';
 import { CardDatabaseResource } from '../src/resources/card-database.js';
 
-const bulkInfo = { type: 'oracle_cards', updated_at: '2026-10-22T00:00:00Z', download_uri: 'https://data.scryfall.io/test.json' };
+const bulkInfo = { type: 'oracle_cards', updated_at: '2026-10-22T00:00:00Z', jsonl_download_uri: 'https://data.scryfall.io/test.jsonl.gz' };
+const archive = gzipSync('{"object":"card","id":"a","name":"Test"}\n');
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function upstream() {
@@ -22,7 +24,7 @@ function upstream() {
     return Promise.resolve(new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         body = controller;
-        controller.enqueue(new TextEncoder().encode('['));
+        controller.enqueue(archive.subarray(0, 12));
         signal!.addEventListener('abort', () => {
           try { controller.error(signal!.reason); } catch { /* Already settled. */ }
         }, { once: true });
@@ -35,7 +37,7 @@ function upstream() {
     signal: () => signal,
     finish: () => {
       try {
-        body?.enqueue(new TextEncoder().encode('{"id":"a","name":"Test"}]'));
+        body?.enqueue(archive.subarray(12));
         body?.close();
       } catch { /* Cancellation already closed the stream. */ }
     },

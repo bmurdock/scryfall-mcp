@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fetchCardsWithConcurrency } from '../src/tools/batch-card-analysis/fetcher.js';
-import { analyzeLegality, analyzePrices, generateSuggestions } from '../src/tools/batch-card-analysis/analyzers.js';
+import { analyzeComposition, analyzeLegality, analyzePrices, analyzeSynergy, generateSuggestions } from '../src/tools/batch-card-analysis/analyzers.js';
+import type { ScryfallCard } from '../src/types/scryfall-api.js';
 import { ScryfallAPIError } from '../src/types/mcp-types.js';
 
 describe('fetchCardsWithConcurrency', () => {
@@ -102,6 +103,41 @@ describe('fetchCardsWithConcurrency', () => {
 });
 
 describe('batch card analyzers', () => {
+  it('uses both modal faces for mana symbols and Oracle text, counting each card only once', () => {
+    const esika = {
+      layout: 'modal_dfc', type_line: 'Legendary Creature — God // Legendary Enchantment',
+      cmc: 3, color_identity: ['W', 'U', 'B', 'R', 'G'],
+      card_faces: [
+        { name: 'Esika, God of the Tree', mana_cost: '{1}{G}{G}', oracle_text: 'Vigilance' },
+        { name: 'The Prismatic Bridge', mana_cost: '{W}{U}{B}{R}{G}', oracle_text: 'At the beginning of your upkeep, reveal cards.' },
+      ],
+    } as ScryfallCard;
+    const result = analyzeComposition([esika]);
+    expect(result).toContain('Green: 3 symbols');
+    expect(result).toContain('White: 1 symbol\n');
+    expect(result).toContain('alternative costs');
+    expect(result).toContain('3: 1 card\n');
+    const synergy = analyzeSynergy([esika]);
+    expect(synergy).toContain('Vigilance: 1 card\n');
+    expect(synergy).toContain('Legendary: 1 card\n');
+    expect(synergy).not.toContain('//:');
+  });
+
+  it('avoids duplicating split costs or treating a transformed face as another spell', () => {
+    const cards = [
+      { layout: 'split', mana_cost: '{1}{R} // {1}{U}', type_line: 'Instant // Instant',
+        card_faces: [{ mana_cost: '{1}{R}' }, { mana_cost: '{1}{U}', oracle_text: 'Scry 1.' }] },
+      { layout: 'transform', type_line: 'Creature // Creature',
+        card_faces: [{ mana_cost: '{1}{G}' }, { mana_cost: '', oracle_text: 'Flying' }] },
+    ] as ScryfallCard[];
+    const result = analyzeComposition(cards);
+    for (const color of ['Red', 'Blue', 'Green']) expect(result).toContain(color + ': 1 symbol\n');
+    const synergy = analyzeSynergy(cards);
+    expect(synergy).toContain('Flying: 1 card\n');
+    expect(synergy).toContain('Scry: 1 card\n');
+    expect(synergy).toContain('Instant: 1 card\n');
+  });
+
   it('preserves detailed legality output while counting statuses in one pass', () => {
     const result = analyzeLegality([
       {

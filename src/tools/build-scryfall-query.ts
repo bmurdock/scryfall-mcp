@@ -7,6 +7,7 @@ import { currentRequestSignal } from '../services/request-context.js';
  */
 
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { queryOutput } from '../types/tool-outputs.js';
 import { NaturalLanguageParser } from '../natural-language/parser.js';
 import { QueryBuilderEngine } from '../natural-language/query-builder.js';
 import { ConceptExtractor } from '../natural-language/concept-extractor.js';
@@ -27,6 +28,7 @@ import {
  */
 export class BuildScryfallQueryTool {
   readonly name = 'build_scryfall_query';
+  readonly outputSchema = queryOutput;
   readonly description = 'Convert natural language requests into optimized Scryfall search queries with explanations and alternatives';
 
   readonly inputSchema = {
@@ -153,6 +155,12 @@ export class BuildScryfallQueryTool {
       );
       
       return {
+        structuredContent: {
+          status: parsed.unmatched?.length ? 'partial' : 'generated', query: buildResult.query,
+          confidence: parsed.confidence, unmatched: parsed.unmatched ?? [],
+          tested: !!testResult, total_cards: testResult?.total_cards,
+          alternatives: buildResult.alternatives.map(item => item.query), warning: buildResult.preferenceWarning,
+        },
         content: [{
           type: 'text',
           text: responseText
@@ -332,6 +340,9 @@ export class BuildScryfallQueryTool {
     response += `• "white removal spells under $10"\n`;
     
     return {
+      structuredContent: {
+        status: 'unrecognized', unmatched: parsed.unmatched ?? [], confidence: parsed.confidence, tested: false,
+      },
       content: [{
         type: 'text',
         text: response

@@ -220,8 +220,7 @@ describe('Natural Language Query Builder', () => {
     it('should extract basic card types', () => {
       const result = typeEngine.extract('instant spells');
 
-      // The type extractor finds both "instant" and "spells" (which maps to instant OR sorcery)
-      expect(result.length).toBeGreaterThanOrEqual(1);
+      expect(result.some(t => t.type === 'spell')).toBe(true);
       expect(result.some(t => t.type === 'instant')).toBe(true);
     });
 

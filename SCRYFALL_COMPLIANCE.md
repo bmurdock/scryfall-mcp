@@ -17,7 +17,7 @@ The default `User-Agent` is `ScryfallMCPServer/<APP_VERSION>`, derived from `src
 - Enforces at least 100 ms between general API request starts, including when `RATE_LIMIT_MS` is configured below 100.
 - Enforces a 500 ms minimum interval for Scryfall's documented 2/sec endpoints: `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`.
 - Sends up to 75 uncached names per [collection request](https://scryfall.com/docs/api/cards/collection) as a JSON POST through the shared client. Returned names and face names identify matches. Only explicit misses can trigger a fuzzy fallback.
-- Records `429` responses, honors `Retry-After` when present, and delays later requests through the shared limiter.
+- After a `429`, the shared limiter waits at least 30 seconds across API endpoints. A longer `Retry-After` extends this window. Missing, invalid, or shorter values retain the 30-second minimum.
 - Tracks repeated failures and uses a circuit-breaker path to avoid hammering an unhealthy upstream.
 - Treats direct bulk file downloads from Scryfall file origins separately from ordinary API traffic.
 
@@ -34,7 +34,7 @@ Current cache durations in code:
 
 Important implementation notes:
 
-- bulk card data is discovered through the bulk endpoint, streamed from the direct download URI, and cached as a serialized snapshot
+- the bulk endpoint supplies `jsonl_download_uri` for Oracle Cards. The client streams and decompresses gzip JSON Lines, checks each record, and publishes only completed snapshots. Legacy `download_uri` JSON arrays are also supported.
 - set filtering is derived from one canonical cached `/sets` dataset
 - when a scheduled set or bulk refresh fails, reads can serve an available stale snapshot and retry after 5 minutes
 - MCP clients follow revision-specific pages of up to 250 cards or 512 KiB of serialized card data, whichever limit comes first

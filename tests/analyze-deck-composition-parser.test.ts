@@ -30,10 +30,18 @@ describe('parseDeckListEntries', () => {
     ]);
   });
 
-  it('strips Arena set and collector suffixes', () => {
+  it('preserves Arena set and collector suffixes as printing identifiers', () => {
     expect(parseDeckListEntries('Commander\n1 Sanar, Unfinished Genius (SOS) 223\n\nDeck\n5 Island (SOS) 274')).toEqual([
-      { name: 'Sanar, Unfinished Genius', quantity: 1 },
-      { name: 'Island', quantity: 5 },
+      { name: 'Sanar, Unfinished Genius', quantity: 1, printing: 'sos/223' },
+      { name: 'Island', quantity: 5, printing: 'sos/274' },
+    ]);
+  });
+
+  it('merges repeated printings separately from other editions and unspecified versions', () => {
+    expect(parseDeckListEntries('1 Bolt (LEA) 161\n2 Bolt (lea) 161\n3 Bolt (M11) 149\n1 Bolt')).toEqual([
+      { name: 'Bolt', quantity: 3, printing: 'lea/161' },
+      { name: 'Bolt', quantity: 3, printing: 'm11/149' },
+      { name: 'Bolt', quantity: 1 },
     ]);
   });
 
@@ -58,6 +66,25 @@ describe('parseDeckListEntries', () => {
 });
 
 describe('AnalyzeDeckCompositionTool Brawl land recommendations', () => {
+  it('rejects mismatched printing names instead of analyzing a different card', async () => {
+    const tool = new AnalyzeDeckCompositionTool({ getCard: async () => islandCard } as never);
+    const result = await tool.execute({ deck_list: '1 Lightning Bolt (SOS) 274' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/sos\/274.*Island.*Lightning Bolt/i);
+  });
+
+  it('keeps unpriced requested printings and accepts the name of either face', async () => {
+    const tool = new AnalyzeDeckCompositionTool({ getCard: async () => ({
+      ...optCard, name: 'Fire // Ice', card_faces: [{ name: 'Fire' }, { name: 'Ice' }],
+      prices: { usd: null }, set: 'apc', collector_number: '128',
+    }) } as never);
+    const result = await tool.execute({ deck_list: '1 Ice (APC) 128' });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain('APC #128');
+    expect(result.content[0].text).toContain('USD price unavailable');
+    expect(result.content[0].text).not.toContain('$0.00');
+  });
+
   it('documents the newline-delimited deck grammar that the parser accepts', () => {
     const tool = new AnalyzeDeckCompositionTool({} as never);
     const description = tool.inputSchema.properties.deck_list.description;

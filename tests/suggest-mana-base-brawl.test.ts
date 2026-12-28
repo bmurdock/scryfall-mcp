@@ -14,6 +14,17 @@ it.each([
   expect(result.content[0].text).toContain('search_cards');
 });
 
+it('preserves the fixing budget without assuming a land cycle is in Standard', async () => {
+  const tool = new SuggestManaBaseTool();
+  const standard = await tool.execute({ format: 'standard', color_requirements: 'WU' });
+  expect(standard.content[0].text).not.toMatch(/Painlands|Checklands/);
+  expect(standard.content[0].text).toContain('4x Additional dual/fixing lands');
+  expect(standard.content[0].text).toContain('t:land ci<=wu f:standard');
+  const pioneer = await tool.execute({ format: 'pioneer', color_requirements: 'WU' });
+  expect(pioneer.content[0].text).toContain('Painlands');
+  expect(pioneer.content[0].text).toContain('Checklands');
+});
+
 describe('calculateLandCount for Brawl', () => {
   it('recommends Commander-like land counts for 100-card Historic Brawl', () => {
     expect(calculateLandCount({

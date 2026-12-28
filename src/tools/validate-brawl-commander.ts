@@ -1,8 +1,10 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
 import { validateCardIdentifier } from '../utils/validators.js';
-import { formatCard } from '../utils/formatters.js';
+import { COLORLESS_BRAWL_LANDS, formatBrawlCardPool, formatCard } from '../utils/formatters.js';
 import { ScryfallCard } from '../types/scryfall-api.js';
+import { brawlOutput } from '../types/tool-outputs.js';
+import { cardOracleId } from '../utils/card-identity.js';
 import { normalizeLowercaseString, normalizeTrimmedString } from '../utils/input-normalization.js';
 
 interface ValidateBrawlCommanderInput {
@@ -15,6 +17,7 @@ interface ValidateBrawlCommanderInput {
  */
 export class ValidateBrawlCommanderTool {
   readonly name = 'validate_brawl_commander';
+  readonly outputSchema = brawlOutput;
   readonly description = 'Validate if a card can be a legal commander in Brawl or Standard Brawl formats';
 
   readonly inputSchema = {
@@ -27,7 +30,7 @@ export class ValidateBrawlCommanderTool {
       format: {
         type: 'string',
         enum: ['brawl', 'standardbrawl'],
-        description: 'Brawl format to validate for (brawl = Historic Brawl, standardbrawl = Standard Brawl)'
+        description: 'Arena format to validate for (brawl = 100 cards, standardbrawl = 60 cards)'
       }
     },
     required: ['card_identifier', 'format']
@@ -89,7 +92,7 @@ export class ValidateBrawlCommanderTool {
 
       // Format response
       let responseText = `**Brawl Commander Validation: ${formattedCard.name}**\n\n`;
-      responseText += `**Format:** ${params.format === 'brawl' ? 'Historic Brawl (100 cards)' : 'Standard Brawl (60 cards)'}\n`;
+      responseText += `**Format:** ${params.format === 'brawl' ? 'Brawl (100 cards)' : 'Standard Brawl (60 cards)'}\n`;
       responseText += `**Card Type:** ${formattedCard.type_line}\n`;
       responseText += `**Color Identity:** ${formattedCard.color_identity?.join('') || 'Colorless'}\n`;
       responseText += `**Arena Availability:** ${validation.arenaAvailable ? '✅ Available' : '❌ Not Available'}\n`;
@@ -98,11 +101,12 @@ export class ValidateBrawlCommanderTool {
 
       if (validation.isValid) {
         responseText += `✅ **VALID COMMANDER**\n\n`;
-        responseText += `${formattedCard.name} can be used as a commander in ${params.format === 'brawl' ? 'Historic Brawl' : 'Standard Brawl'}.\n\n`;
+        responseText += `${formattedCard.name} can be used as a commander in ${params.format === 'brawl' ? 'Brawl' : 'Standard Brawl'}.\n\n`;
         responseText += `**Deck Building Constraints:**\n`;
         responseText += `- Deck size: ${params.format === 'brawl' ? '100' : '60'} cards (including commander)\n`;
-        responseText += `- Color identity: ${formattedCard.color_identity?.join('') || 'Colorless'} only\n`;
-        responseText += `- Card pool: ${params.format === 'brawl' ? 'Historic-legal' : 'Standard-legal'} cards\n`;
+        const identity = formattedCard.color_identity?.join('');
+        responseText += identity ? `- Color identity: ${identity} only\n` : `- Color identity: Colorless. ${COLORLESS_BRAWL_LANDS}\n`;
+        responseText += `- Card pool: ${formatBrawlCardPool(params.format)}\n`;
         responseText += `- Platform: Arena only\n`;
         responseText += `- Singleton: No duplicates except basic lands\n`;
       } else {
@@ -114,6 +118,11 @@ export class ValidateBrawlCommanderTool {
       }
 
       return {
+        structuredContent: {
+          name: formattedCard.name, format: params.format, color_identity: formattedCard.color_identity ?? [],
+          is_valid: validation.isValid, commander_eligible: validation.commanderEligible,
+          format_legal: validation.formatLegal, arena_available: validation.arenaAvailable, issues: validation.issues,
+        },
         content: [
           {
             type: 'text',
@@ -179,12 +188,13 @@ export class ValidateBrawlCommanderTool {
       return true;
     }
 
-    if (!card.oracle_id) {
+    const oracleId = cardOracleId(card);
+    if (!oracleId) {
       return false;
     }
 
     const arenaPrintings = await this.scryfallClient.searchCards({
-      query: `oracleid:${card.oracle_id} game:arena`,
+      query: `oracleid:${oracleId} game:arena`,
       limit: 1,
       unique: 'cards',
     });

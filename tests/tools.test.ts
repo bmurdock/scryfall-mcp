@@ -534,7 +534,7 @@ describe('MCP Tools', () => {
         query: expect.stringContaining('id:ubr')
       }));
       expect(mockScryfallClient.searchCards).toHaveBeenCalledWith(expect.objectContaining({
-        query: expect.stringContaining('(o:counter AND o:spell)')
+        query: expect.stringContaining('function:counterspell')
       }));
     });
   });

@@ -201,7 +201,7 @@ export async function generateLandRecommendations(
       });
     }
 
-    if (format === 'standard' || format === 'pioneer') {
+    if (format === 'pioneer') {
       dualCycles.push({
         name: 'Painlands',
         reason: 'Immediate access',

@@ -50,7 +50,7 @@ describe('reviewed tool contracts', () => {
     const cards = Array.from({ length: 50 }, (_, i) => ({
       name: `Candidate ${i}`, _synergy_layer: layer, prices: {},
     } as SynergyCard));
-    const text = formatResultsWithSynergyExplanations({ object: 'list', total_cards: 50, has_more: false, data: cards }, null, 'theme');
+    const text = formatResultsWithSynergyExplanations({ object: 'list', total_cards: 50, has_more: false, data: cards }, null);
     expect([...text.matchAll(/• \*\*Candidate /g)]).toHaveLength(50);
   });
 });

@@ -128,16 +128,10 @@ export function sanitizeCardIdentifier(identifier: string): string {
   // Remove control characters
   sanitized = sanitized.replace(CONTROL_CHARS_REGEX, '');
 
-  // For card names, be more restrictive about allowed characters
+  // This alphabet includes both Scryfall UUIDs and set/collector identifiers.
   const cardNameChars = /^[\p{L}\p{M}\p{N}_\s\-,.'"/!?&()]+$/u;
-  
-  // Check if it's a UUID (more permissive)
-  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  
-  // Check if it's set/collector format (SET/NUMBER)
-  const setCollectorRegex = /^[a-z0-9]{3,4}\/\d+[a-z]?$/i;
 
-  if (!uuidRegex.test(sanitized) && !setCollectorRegex.test(sanitized) && !cardNameChars.test(sanitized)) {
+  if (!cardNameChars.test(sanitized)) {
     throw new ValidationError('Card identifier contains invalid characters');
   }
 

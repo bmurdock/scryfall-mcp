@@ -7,6 +7,7 @@ import type { ScryfallCard, ScryfallSearchResponse } from "../src/types/scryfall
 import { SearchCardsTool } from "../src/tools/search-cards.js";
 import { ShowCardSearchTool } from "../src/tools/show-card-search.js";
 import { FindSynergisticCardsTool } from "../src/tools/find-synergistic-cards.js";
+import { AnalyzeDeckCompositionTool } from "../src/tools/analyze-deck-composition.js";
 
 function createCard(): ScryfallCard {
   return {
@@ -251,6 +252,28 @@ describe("ScryfallClient JSON parsing", () => {
     const url = new URL(fetchMock.mock.calls[0][0].toString());
     expect(url.pathname).toBe("/cards/named");
     expect(url.searchParams.get("exact")).toBe("Fire // Ice");
+  });
+
+  it("prices each specified printing and never substitutes a named card after a printing miss", async () => {
+    expectLog("error", "Scryfall API error", { operation: "scryfall_request" });
+    fetchMock.mockImplementation(async (url: string) => {
+      const [, , set, number] = new URL(url).pathname.split("/");
+      if (set === "zzz") return Response.json({ object: "error", code: "not_found", details: "Missing printing" }, { status: 404 });
+      return Response.json({ ...createCard(), name: "Lightning Bolt", set, collector_number: number,
+        prices: { usd: set === "lea" ? "630.00" : "0.83" } });
+    });
+    const tool = new AnalyzeDeckCompositionTool(createClient());
+    const result = await tool.execute({
+      deck_list: "2 Lightning Bolt (LEA) 161\n1 Lightning Bolt (M11) 149\n1 Lightning Bolt (ZZZ) 999",
+    });
+    const paths = fetchMock.mock.calls.map(([url]) => new URL(url).pathname).sort();
+    expect(paths).toEqual(["/cards/lea/161", "/cards/m11/149", "/cards/zzz/999"]);
+    const text = result.content[0].text;
+    expect(text).toContain("Analyzed Cards: 3 of 4");
+    expect(text).toMatch(/2x Lightning Bolt: \$630\.00 each.*LEA #161.*retrieved/);
+    expect(text).toMatch(/1x Lightning Bolt: \$0\.83 each.*M11 #149.*retrieved/);
+    expect(text).toContain("Lightning Bolt (ZZZ) 999");
+    expect(text).toContain("Recommendations omitted");
   });
 
   it("uses set and collector lookup for current long set codes", async () => {

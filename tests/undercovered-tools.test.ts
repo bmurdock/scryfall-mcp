@@ -445,7 +445,7 @@ describe('Under-Covered User-Facing Tools', () => {
 
       expect(result.isError).toBeUndefined();
       expect(text).toContain('✅ **VALID COMMANDER**');
-      expect(text).toContain('Historic Brawl (100 cards)');
+      expect(text).toContain('**Format:** Brawl (100 cards)');
       expect(text).toContain('**Arena Availability:** ✅ Available');
       expect(text).toContain('**Commander Eligible:** ✅ Yes');
       expect(text).toContain('Deck size: 100 cards (including commander)');

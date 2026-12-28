@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SET_CODE } from "./card-identity.js";
 import {
   SearchCardsParamsSchema,
   GetCardParamsSchema,
@@ -175,19 +176,7 @@ export function validateCardIdentifier(identifier: string): void {
     throw new ValidationError("Card identifier cannot be empty");
   }
 
-  // Check if it's a UUID (Scryfall ID)
-  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (uuidRegex.test(identifier)) {
-    return; // Valid UUID
-  }
-
-  // Check if it's a set code + collector number format (e.g., "dom/123")
-  const setCollectorRegex = /^[a-z0-9]{3,4}\/\d+[a-z]?$/i;
-  if (setCollectorRegex.test(identifier)) {
-    return; // Valid set/collector format
-  }
-
-  // Otherwise, assume it's a card name - validate basic constraints
+  // Names, UUIDs and set/collector identifiers share these limits.
   if (identifier.length > 200) {
     throw new ValidationError("Card name is too long (max 200 characters)");
   }
@@ -202,8 +191,8 @@ export function validateCardIdentifier(identifier: string): void {
  * Validates set code format
  */
 export function validateSetCode(setCode: string): void {
-  if (!/^[a-z0-9]{3,4}$/i.test(setCode)) {
-    throw new ValidationError("Set code must be 3-4 alphanumeric characters");
+  if (!SET_CODE.test(setCode)) {
+    throw new ValidationError("Set code must be 3-8 alphanumeric characters");
   }
 }
 

@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { ValidationError } from '../types/mcp-types.js';
+import { rulesOutput } from '../types/tool-outputs.js';
 import { mcpLogger } from '../services/logger.js';
 import { currentRequestSignal } from '../services/request-context.js';
 import { validateCount } from '../utils/validators.js';
@@ -12,11 +13,19 @@ const MAX_QUERY_TERMS = 32;
 const EFFECTIVE_DATE_PATTERN = /^These rules are effective as of (.+)\.$/m;
 const WORD_START_PATTERN = /^[\p{L}\p{M}\p{N}_]/u;
 
+function ruleSearchTerms(query: string): string {
+  const question = query.toLowerCase().replace(/\?+$/, '').trim();
+  const subject = question.match(/^(?:what (?:does|do)|how (?:does|do)) (.+) (?:do|mean|work)$/)?.[1]
+    ?? question.replace(/^what (?:is|are) /, '');
+  return subject.replace(/^rule (?=\d{3}\b)/, '').trim() || query;
+}
+
 /**
  * MCP Tool for searching Magic: The Gathering comprehensive rules
  */
 export class QueryRulesTool {
   readonly name = 'query_rules';
+  readonly outputSchema = rulesOutput;
   readonly description = 'Search Magic: The Gathering comprehensive rules for specific interactions and rule clarifications';
 
   readonly inputSchema = {
@@ -160,7 +169,10 @@ export class QueryRulesTool {
       section: string;
     }> = [];
     let totalMatches = 0;
-    const ruleNumber = /^(\d{3}(?:\.\d+[a-z]?)?)\.?$/i.exec(params.query)?.[1].toLowerCase();
+    const terms = params.exact_match ? params.query : ruleSearchTerms(params.query);
+    const ruleNumber = /^(\d{3}(?:\.\d+[a-z]?)?)\.?$/i.exec(terms)?.[1].toLowerCase();
+    let preferredNumber = ruleNumber;
+    let preferredCount = 0;
 
     // Create search pattern
     let matches: (line: string) => boolean;
@@ -168,10 +180,15 @@ export class QueryRulesTool {
       // Exact phrase match, case insensitive
       const phrase = params.query.toLowerCase();
       matches = line => line.toLowerCase().includes(phrase);
+    } else if (ruleNumber) {
+      // A parent rule includes lettered subrules. 702.9 must not select 702.90.
+      const number = ruleNumber.replace('.', '\\.');
+      const pattern = new RegExp('\\b' + number + (/[a-z]$/.test(number) ? '\\b' : '(?!\\d)'), 'i');
+      matches = line => pattern.test(line);
     } else {
       // Each literal term scans the line once; avoid repeated suffix scans from
       // unanchored lookaheads when a later term is absent.
-      const words = [...new Set(params.query.toLowerCase().split(/\s+/).filter(Boolean))];
+      const words = [...new Set(terms.split(/\s+/).filter(Boolean))];
       const patterns = words.map(word => new RegExp(
         `${WORD_START_PATTERN.test(word) ? '(?<![\\p{L}\\p{M}\\p{N}_])' : ''}${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
         'iu'
@@ -233,9 +250,14 @@ export class QueryRulesTool {
       if (matches(line)) {
         totalMatches++;
         // References can fill the entire window before the rule itself appears.
-        const definition = ruleNumber && currentRegion === 'Rules' &&
-          line.match(/^(\d{3}(?:\.\d+[a-z]?)?)\.?\s/i)?.[1].toLowerCase() === ruleNumber;
-        if (!definition && results.length >= 10) {
+        const numbered = currentRegion === 'Rules' && line.match(/^(\d{3}(?:\.\d+[a-z]?)?)\.?\s+(.+)$/i);
+        if (numbered && !preferredNumber && !params.exact_match && numbered[2].toLowerCase() === terms) {
+          preferredNumber = numbered[1];
+        }
+        const number = numbered && numbered[1].toLowerCase();
+        const definition = number && number === preferredNumber;
+        const subrule = number && preferredNumber && number.replace(/[a-z]$/, '') === preferredNumber;
+        if (!definition && (!subrule || preferredCount >= 10) && results.length >= 10) {
           continue;
         }
 
@@ -260,8 +282,9 @@ export class QueryRulesTool {
           context: context,
           section: currentRegion === 'Rules' ? currentRuleSection || currentChapter : currentRegion
         };
-        if (definition) {
-          results.unshift(hit);
+        if (definition || subrule) {
+          results.splice(definition ? 0 : preferredCount, 0, hit);
+          preferredCount++;
           if (results.length > 10) results.pop();
         } else {
           results.push(hit);
@@ -292,6 +315,10 @@ export class QueryRulesTool {
 
       // Search for matching rules
       const { results, totalMatches } = await this.searchRules(params);
+      const structuredContent = {
+        query: params.query, total_matches: totalMatches, effective_date: this.rulesEffectiveDate,
+        results: results.map(({ lineNumber, ...hit }) => ({ line_number: lineNumber, ...hit })),
+      };
 
       // Handle no results
       if (results.length === 0) {
@@ -302,6 +329,7 @@ export class QueryRulesTool {
         message += '. Try adjusting your search terms or removing section filters.';
 
         return {
+          structuredContent,
           content: [
             {
               type: 'text',
@@ -328,6 +356,7 @@ export class QueryRulesTool {
       }
 
       return {
+        structuredContent,
         content: [
           {
             type: 'text',

@@ -1,3 +1,4 @@
+import { cardManaValue, cardTypeLine } from '../utils/card-faces.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCount } from '../utils/validators.js';
 import { ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
@@ -285,13 +286,13 @@ export class SearchAlternativesTool {
     // Add coarse type and mana-value constraints if requested.
     if (params.preserve_function) {
       // Match primary type
-      const primaryType = this.extractPrimaryCardType(targetCard.type_line);
+      const primaryType = this.extractPrimaryCardType(cardTypeLine(targetCard));
       if (primaryType) {
         query += `t:${primaryType} `;
       }
 
       // Match mana value (within 1)
-      const cmc = targetCard.cmc || 0;
+      const cmc = cardManaValue(targetCard);
       if (cmc > 0) {
         query += `(cmc:${cmc} OR cmc:${Math.max(0, cmc - 1)} OR cmc:${cmc + 1}) `;
       }

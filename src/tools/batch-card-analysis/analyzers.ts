@@ -1,9 +1,10 @@
 import { Prices, ScryfallCard } from '../../types/scryfall-api.js';
 import { formatPriceEvidence } from '../../utils/formatters.js';
+import { cardManaCost, cardManaValue, cardOracleText, cardTypeLine } from '../../utils/card-faces.js';
 import { ValidatedBatchCardAnalysisParams } from './types.js';
 
 export const getPriceForCurrency = (prices: Prices, currency: string): string | undefined =>
-  prices[currency as keyof Prices];
+  prices[currency as keyof Prices] ?? undefined;
 
 function classifyLegality(cards: ScryfallCard[], format: NonNullable<ValidatedBatchCardAnalysisParams['format']>) {
   let legalCount = 0;
@@ -158,6 +159,10 @@ export function analyzePrices(cards: ScryfallCard[], currency: string): string {
   return result;
 }
 
+function countLabel(count: number, unit = 'card'): string {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
 export function analyzeSynergy(cards: ScryfallCard[]): string {
   let result = `# Synergy Analysis\n\n`;
 
@@ -166,15 +171,15 @@ export function analyzeSynergy(cards: ScryfallCard[]): string {
   const mechanics = new Map<string, number>();
 
   cards.forEach(card => {
-    const cardTypes = card.type_line.toLowerCase().split(/[\s—]+/);
+    const cardTypes = new Set(cardTypeLine(card).toLowerCase().split(/[\s—/]+/));
     cardTypes.forEach(type => {
       if (type && type !== '—') {
         types.set(type, (types.get(type) || 0) + 1);
       }
     });
 
-    if (card.oracle_text) {
-      const text = card.oracle_text.toLowerCase();
+    const text = cardOracleText(card).toLowerCase();
+    if (text) {
       const keywordList = ['flying', 'trample', 'haste', 'vigilance', 'lifelink', 'deathtouch', 'first strike', 'double strike'];
       keywordList.forEach(keyword => {
         if (text.includes(keyword)) {
@@ -196,7 +201,7 @@ export function analyzeSynergy(cards: ScryfallCard[]): string {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .forEach(([type, count]) => {
-      result += `- ${type.charAt(0).toUpperCase() + type.slice(1)}: ${count} cards\n`;
+      result += `- ${type.charAt(0).toUpperCase() + type.slice(1)}: ${countLabel(count)}\n`;
     });
 
   if (keywords.size > 0) {
@@ -205,7 +210,7 @@ export function analyzeSynergy(cards: ScryfallCard[]): string {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .forEach(([keyword, count]) => {
-        result += `- ${keyword.charAt(0).toUpperCase() + keyword.slice(1)}: ${count} cards\n`;
+        result += `- ${keyword.charAt(0).toUpperCase() + keyword.slice(1)}: ${countLabel(count)}\n`;
       });
   }
 
@@ -215,7 +220,7 @@ export function analyzeSynergy(cards: ScryfallCard[]): string {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .forEach(([mechanic, count]) => {
-        result += `- ${mechanic.charAt(0).toUpperCase() + mechanic.slice(1)}: ${count} cards\n`;
+        result += `- ${mechanic.charAt(0).toUpperCase() + mechanic.slice(1)}: ${countLabel(count)}\n`;
       });
   }
 
@@ -228,7 +233,7 @@ export function analyzeComposition(cards: ScryfallCard[]): string {
 
   const manaCurve = new Map<number, number>();
   cards.forEach(card => {
-    const cmc = Math.min(card.cmc || 0, 7);
+    const cmc = Math.min(cardManaValue(card), 7);
     manaCurve.set(cmc, (manaCurve.get(cmc) || 0) + 1);
   });
 
@@ -236,18 +241,18 @@ export function analyzeComposition(cards: ScryfallCard[]): string {
   const buckets = [...new Set([0, 1, 2, 3, 4, 5, 6, 7, ...manaCurve.keys()])].sort((a, b) => a - b);
   for (const i of buckets) {
     const count = manaCurve.get(i) || 0;
-    result += `- ${i}${i === 7 ? '+' : ''}: ${count} cards\n`;
+    result += `- ${i}${i === 7 ? '+' : ''}: ${countLabel(count)}\n`;
   }
 
   const colors = new Map<string, number>();
   const colorIdentity = new Map<string, number>();
+  let multipleCosts = false;
 
   cards.forEach(card => {
-    if (card.mana_cost) {
-      const colorMatches = card.mana_cost.match(/[WUBRG]/g) || [];
-      colorMatches.forEach(color => {
-        colors.set(color, (colors.get(color) || 0) + 1);
-      });
+    const cost = cardManaCost(card);
+    multipleCosts ||= cost.includes('//');
+    for (const color of cost.match(/[WUBRG]/g) || []) {
+      colors.set(color, (colors.get(color) || 0) + 1);
     }
 
     if (card.color_identity && card.color_identity.length > 0) {
@@ -259,17 +264,20 @@ export function analyzeComposition(cards: ScryfallCard[]): string {
   });
 
   result += `\n**Color Distribution:**\n`;
+  if (multipleCosts) {
+    result += 'Counts include alternative costs across faces. The mana needed for a single cast can differ.\n';
+  }
   const colorNames = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
   Object.entries(colorNames).forEach(([symbol, name]) => {
     const count = colors.get(symbol) || 0;
-    result += `- ${name}: ${count} symbols\n`;
+    result += `- ${name}: ${countLabel(count, 'symbol')}\n`;
   });
 
   result += `\n**Color Identity:**\n`;
   Array.from(colorIdentity.entries())
     .sort((a, b) => b[1] - a[1])
     .forEach(([identity, count]) => {
-      result += `- ${identity || 'Colorless'}: ${count} cards\n`;
+      result += `- ${identity || 'Colorless'}: ${countLabel(count)}\n`;
     });
 
   return result;
@@ -324,8 +332,8 @@ export function generateSuggestions(
     suggestions += `- Consider finding alternatives for ${expensiveCards.length} expensive cards (≥${suggestionThreshold})\n`;
   }
 
-  const highCmc = cards.filter(card => (card.cmc || 0) >= 6).length;
-  const lowCmc = cards.filter(card => (card.cmc || 0) <= 2).length;
+  const highCmc = cards.filter(card => cardManaValue(card) >= 6).length;
+  const lowCmc = cards.filter(card => cardManaValue(card) <= 2).length;
 
   if (highCmc > cards.length * 0.2) {
     suggestions += `**Mana Curve:**\n`;

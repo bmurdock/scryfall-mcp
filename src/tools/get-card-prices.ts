@@ -1,6 +1,8 @@
+import { cardManaValue, cardTypeLine } from '../utils/card-faces.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateGetCardPricesParams } from '../utils/validators.js';
-import { formatCardPrices } from '../utils/formatters.js';
+import { formatCardPrices, formatPrinting } from '../utils/formatters.js';
+import { pricesOutput } from '../types/tool-outputs.js';
 import { 
   ScryfallAPIError, 
   ValidationError,
@@ -18,7 +20,7 @@ function unavailableComparison(category: 'Lower' | 'Higher', error: unknown): st
 }
 
 const getPriceForCurrency = (prices: Prices, currency: string): string | undefined =>
-  prices[currency as keyof Prices];
+  prices[currency as keyof Prices] ?? undefined;
 
 const extractPrimaryCardType = (typeLine: string): string | null => {
   const normalized = typeLine.toLowerCase().split('—')[0];
@@ -31,6 +33,7 @@ const extractPrimaryCardType = (typeLine: string): string | null => {
  */
 export class GetCardPricesTool {
   readonly name = 'get_card_prices';
+  readonly outputSchema = pricesOutput;
   readonly description = 'Get current price information for a Magic: The Gathering card by name, set/number, or Scryfall ID';
 
   readonly inputSchema = {
@@ -78,10 +81,10 @@ export class GetCardPricesTool {
       }
 
       // Search for cards with the same primary type and mana value at different prices.
-      const primaryType = extractPrimaryCardType(card.type_line || '');
+      const primaryType = extractPrimaryCardType(cardTypeLine(card));
       const typeClause = primaryType ? `t:${primaryType}` : '';
-      const cheaperQuery = `${typeClause} cmc:${card.cmc} ${currency}<${currentPrice}`.trim();
-      const expensiveQuery = `${typeClause} cmc:${card.cmc} ${currency}>${currentPrice}`.trim();
+      const cheaperQuery = `${typeClause} cmc:${cardManaValue(card)} ${currency}<${currentPrice}`.trim();
+      const expensiveQuery = `${typeClause} cmc:${cardManaValue(card)} ${currency}>${currentPrice}`.trim();
 
       let alternatives = '\n\n**Heuristic price comparisons:** Same primary type and mana value; not verified functional alternatives or upgrades.';
 
@@ -200,6 +203,9 @@ export class GetCardPricesTool {
       }
 
       return {
+        structuredContent: {
+          ...formatPrinting(card), fuzzy, currency: params.currency, prices: card.prices, legalities: card.legalities,
+        },
         content: [
           {
             type: 'text',

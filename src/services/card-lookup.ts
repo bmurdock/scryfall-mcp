@@ -1,10 +1,11 @@
 import type { ScryfallClient } from './scryfall-client.js';
 import type { ScryfallCard } from '../types/scryfall-api.js';
 import { CACHE_DURATIONS, ScryfallAPIError } from '../types/mcp-types.js';
+import { SET_NUMBER } from '../utils/card-identity.js';
 
 export type CardCacheType = 'card_details' | 'card_prices';
 export const CARD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const SET_NUMBER = /^[a-z0-9]{3,8}\/[^\s/]+$/i;
+export { SET_NUMBER };
 
 export function isCardName(identifier: string): boolean {
   return !CARD_ID.test(identifier) && !SET_NUMBER.test(identifier);

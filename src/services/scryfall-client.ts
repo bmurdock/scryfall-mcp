@@ -14,7 +14,7 @@ import { mcpLogger } from "./logger.js";
 import { generateRequestId } from "../types/mcp-errors.js";
 import { EnvValidators } from "../utils/env-parser.js";
 import { filterSets } from "../utils/set-filters.js";
-import { iterateArrayStream } from "./bulk-json-stream.js";
+import { iterateArrayStream, iterateCardLines, oracleArchive, type OracleArchive } from "./bulk-json-stream.js";
 import { createSearchWindowCollector } from "./search-window.js";
 import {
   CARD_ID, SET_NUMBER, isCardName, matchCollection, recordCardFetch, type CardCacheType, type CollectionResponse,
@@ -684,8 +684,8 @@ export class ScryfallClient {
     const url = `${this.baseUrl}/bulk-data`;
     const data = await this.makeRequest<ScryfallListResponse<BulkDataInfo>>(url);
 
-    // Cache bulk data info
-    this.cache.setWithType(cacheKey, data, "bulk_data");
+    // An incomplete listing must not defeat the resource's refresh retry window.
+    if (oracleArchive(data.data)) this.cache.setWithType(cacheKey, data, "bulk_data");
 
     return data.data;
   }
@@ -694,36 +694,15 @@ export class ScryfallClient {
    * Downloads bulk card data (doesn't count against rate limits)
    */
   async downloadBulkData(downloadUri: string): Promise<ScryfallCard[]> {
-    try {
-      const response = await this.fetchWithTimeout(
-        downloadUri,
-        { "User-Agent": this.userAgent },
-        async (bulkResponse) => {
-          if (bulkResponse.status >= 400) {
-            throw new ScryfallAPIError(
-              `Failed to download bulk data: HTTP ${bulkResponse.status}`,
-              bulkResponse.status
-            );
-          }
-
-          return (await bulkResponse.json()) as ScryfallCard[];
-        },
-        this.timeoutMs() * 2
-      );
-      return response;
-    } catch (error) {
-      throw new ScryfallAPIError(
-        `Bulk data download error: ${error instanceof Error ? error.message : "Unknown error"}`,
-        0,
-        (error instanceof Error && error.name === 'AbortError') ? "timeout" : "bulk_download_error"
-      );
-    }
+    const cards: ScryfallCard[] = [];
+    for await (const card of this.streamBulkData(downloadUri)) cards.push(card);
+    return cards;
   }
 
   /**
    * Streams bulk card data (doesn't count against rate limits)
    */
-  async *streamBulkData(downloadUri: string): AsyncGenerator<ScryfallCard> {
+  async *streamBulkData(downloadUri: string, format?: OracleArchive['format']): AsyncGenerator<ScryfallCard> {
     const controller = new AbortController();
     const callerSignal = currentRequestSignal();
     callerSignal?.throwIfAborted();
@@ -750,7 +729,11 @@ export class ScryfallClient {
         );
       }
 
-      for await (const card of iterateArrayStream<ScryfallCard>(response.body)) {
+      const jsonl = format ? format === 'jsonl.gz' : new URL(downloadUri).pathname.endsWith('.jsonl.gz');
+      const cards = jsonl
+        ? iterateCardLines(response.body)
+        : iterateArrayStream<ScryfallCard>(response.body);
+      for await (const card of cards) {
         signal.throwIfAborted();
         if (timeout) {
           clearTimeout(timeout);

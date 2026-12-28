@@ -330,20 +330,18 @@ export class RateLimiter {
   /**
    * Handles 429 responses with Retry-After header
    */
-  handleRateLimitResponse(retryAfter?: string): number | undefined {
+  handleRateLimitResponse(retryAfter?: string): number {
     if (this.consecutiveErrors === 0) {
       this.recordError(429);
     }
 
-    let delay = this.getCurrentBackoffDelay();
-
-    const retryAfterSeconds = parseRetryAfterSeconds(retryAfter);
-    if (retryAfterSeconds !== undefined) {
-      delay = Math.max(delay, retryAfterSeconds * 1000);
-    }
-
-    this.nextAllowedRequestTime = Math.max(this.nextAllowedRequestTime, Date.now() + delay);
-    return retryAfterSeconds;
+    // Scryfall restricts access for 30 seconds after a 429, including
+    // responses without a usable Retry-After. Apply it across endpoints.
+    const now = Date.now();
+    const retrySeconds = Math.max(30, parseRetryAfterSeconds(retryAfter, now) ?? 0);
+    const delay = Math.max(this.getCurrentBackoffDelay(), retrySeconds * 1000);
+    this.nextAllowedRequestTime = Math.max(this.nextAllowedRequestTime, now + delay);
+    return Math.ceil((this.nextAllowedRequestTime - now) / 1000);
   }
 
   /**

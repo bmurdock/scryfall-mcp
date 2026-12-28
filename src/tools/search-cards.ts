@@ -8,12 +8,14 @@ import { sanitizeQuery, sanitizeQueryModification } from "../utils/query-sanitiz
 import { formatSearchResultsAsText, formatSearchResultsAsJson } from "../utils/formatters.js";
 import { ScryfallAPIError, ValidationError, SearchCardsParams, RateLimitError } from "../types/mcp-types.js";
 import { generateRequestId } from "../types/mcp-errors.js";
+import { searchOutput } from "../types/tool-outputs.js";
 
 /**
  * MCP Tool for searching Magic: The Gathering cards using Scryfall syntax
  */
 export class SearchCardsTool {
   readonly name = "search_cards";
+  readonly outputSchema = searchOutput;
   readonly description =
     "Search for Magic: The Gathering cards using Scryfall search syntax. Supports complex queries with operators like color:, type:, set:, etc.";
 
@@ -41,7 +43,7 @@ export class SearchCardsTool {
       format: {
         type: "string",
         enum: ["json", "text"],
-        description: "Response format - text for human-readable, json for structured data",
+        description: "Text content format. Both modes also return structured MCP results.",
         default: "text",
       },
       include_extras: {
@@ -176,19 +178,20 @@ export class SearchCardsTool {
       });
 
       // Format response based on requested format
+      const structuredContent = formatSearchResultsAsJson(results, params.page, params.limit);
       let responseText: string;
       if (params.format === "json") {
-        const formattedResults = formatSearchResultsAsJson(results, params.page, params.limit);
-        responseText = JSON.stringify(formattedResults, null, 2);
+        responseText = JSON.stringify(structuredContent, null, 2);
       } else if (results.data.length === 0) {
         responseText = results.total_cards
           ? `No cards on page ${params.page}. This search has ${results.total_cards} matches.`
           : `No cards found matching "${params.query}". Try adjusting your search terms.`;
       } else {
-        responseText = formatSearchResultsAsText(results, params.page, params.limit);
+        responseText = formatSearchResultsAsText(structuredContent, params.page, params.limit);
       }
 
       return {
+        structuredContent,
         content: [
           {
             type: "text",

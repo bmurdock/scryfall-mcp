@@ -1,4 +1,5 @@
 import { ScryfallCard } from '../../types/scryfall-api.js';
+import { cardManaValue, cardOracleText, cardTypeLine } from '../../utils/card-faces.js';
 import { SynergyLayer, SynergyParams, SynergyQuery } from './types.js';
 
 function extractCreatureTypes(typeLine: string): string[] {
@@ -211,22 +212,32 @@ export function resolveColorIdentityConstraint(
     : normalizeColorIdentity(focusCard.color_identity.join(''));
 }
 
+export const additionalUpkeep = /\b(?:extra|additional) upkeep steps?\b/i;
+export const additionalCombat = /\b(?:extra|additional) combat phases?\b/i;
+
 function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): string[] {
   const queries: string[] = [];
-  const oracleText = focusCard.oracle_text?.toLowerCase() || '';
-  const name = focusCard.name.toLowerCase();
+  const oracleText = cardOracleText(focusCard).toLowerCase();
 
   const synergyPatterns = [
     {
-      triggers: ['extra upkeep', 'additional upkeep', 'extra turn', 'additional turn', 'upkeep step'],
-      synergizes_with: ['beginning of your upkeep', 'at the beginning of your upkeep', 'during your upkeep']
+      triggers: [additionalUpkeep.source],
+      synergizes_with: ['beginning of your upkeep', 'during your upkeep']
     },
     {
-      triggers: ['extra combat', 'additional combat', 'extra attack', 'additional attack phase'],
-      synergizes_with: ['whenever ~ attacks', 'whenever ~ deals combat damage', 'combat damage to a player']
+      triggers: ['at the beginning of your upkeep'],
+      synergizes_with: ['additional upkeep step', 'extra upkeep step']
     },
     {
-      triggers: ['extra end step', 'additional end step', 'end step'],
+      triggers: [additionalCombat.source],
+      synergizes_with: [/whenever [^,.]* attacks/, 'combat damage to a player']
+    },
+    {
+      triggers: ['end the turn'],
+      synergizes_with: ['at the beginning of the next end step']
+    },
+    {
+      triggers: ['extra end step', 'additional end step'],
       synergizes_with: ['at the beginning of your end step', 'at the beginning of the end step']
     },
     {
@@ -272,9 +283,7 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
   ];
 
   for (const pattern of synergyPatterns) {
-    const matchesTrigger = pattern.triggers.some(trigger =>
-      new RegExp(trigger, 'i').test(oracleText) || new RegExp(trigger, 'i').test(name)
-    );
+    const matchesTrigger = pattern.triggers.some(trigger => new RegExp(trigger, 'i').test(oracleText));
 
     if (matchesTrigger) {
       for (const synergy of pattern.synergizes_with) {
@@ -282,13 +291,6 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
         queries.push(`${baseQuery}o:${expression}`);
       }
     }
-  }
-
-  if (name.includes('obeka')) {
-    queries.push(`${baseQuery}o:"beginning of your upkeep"`);
-    queries.push(`${baseQuery}o:"at the beginning of your upkeep"`);
-    queries.push(`${baseQuery}o:"during your upkeep"`);
-    queries.push(`${baseQuery}o:"upkeep, "`);
   }
 
   return queries.filter(q => q.trim().length > 0);
@@ -354,8 +356,8 @@ function getThemeBasedSynergies(theme: string, baseQuery: string, synergyType?: 
 
 function getArchetypeSynergies(focusCard: ScryfallCard, baseQuery: string): string[] {
   const queries: string[] = [];
-  const oracleText = focusCard.oracle_text?.toLowerCase() || '';
-  const types = focusCard.type_line?.toLowerCase() || '';
+  const oracleText = cardOracleText(focusCard).toLowerCase();
+  const types = cardTypeLine(focusCard).toLowerCase();
   const colors = focusCard.color_identity || [];
 
   if (types.includes('instant') || types.includes('sorcery')) {
@@ -372,10 +374,12 @@ function getArchetypeSynergies(focusCard: ScryfallCard, baseQuery: string): stri
   }
 
   if (types.includes('creature')) {
-    const power = parseInt(focusCard.power || '0', 10) || 0;
-    const toughness = parseInt(focusCard.toughness || '0', 10) || 0;
+    // Compare the card's mana value to its front characteristics, including face-only printings.
+    const front = focusCard.card_faces?.[0] ?? focusCard;
+    const power = parseInt(front.power ?? '0', 10);
+    const toughness = parseInt(front.toughness ?? '0', 10);
 
-    if (power >= 3 && focusCard.cmc <= 3) {
+    if (power >= 3 && cardManaValue(focusCard) <= 3) {
       queries.push(`${baseQuery}(o:"haste" OR o:"attack" OR o:"combat")`);
     }
 
@@ -414,8 +418,8 @@ function buildOracleBaseQuery(card: ScryfallCard, baseQuery: string): string {
 }
 
 function buildOracleDerivedQueries(card: ScryfallCard, baseQuery: string): string[] {
-  const oracle = card.oracle_text?.toLowerCase() ?? '';
-  const typeLine = card.type_line?.toLowerCase() ?? '';
+  const oracle = cardOracleText(card).toLowerCase();
+  const typeLine = cardTypeLine(card).toLowerCase();
   const queryBase = buildOracleBaseQuery(card, baseQuery);
   const prefix = queryBase ? `${queryBase} ` : '';
   const queries: string[] = [];
@@ -530,8 +534,8 @@ function getMechanicalSynergies(
 ): string[] {
   const queries: string[] = [];
 
-  const types = focusCard.type_line.toLowerCase();
-  const oracleText = focusCard.oracle_text?.toLowerCase() || '';
+  const types = cardTypeLine(focusCard).toLowerCase();
+  const oracleText = cardOracleText(focusCard).toLowerCase();
   const keywords = extractKeywords(oracleText);
 
   if (!synergyType || synergyType === 'tribal') {

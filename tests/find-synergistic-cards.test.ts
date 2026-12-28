@@ -95,6 +95,21 @@ function makeCard(overrides: Partial<ScryfallCard>): ScryfallCard {
 }
 
 describe("buildSynergyQueries", () => {
+  it.each([
+    ["Clarion Conqueror", 3, "3", "3", 'o:"haste"'],
+    ["Darksteel Colossus", 11, "11", "11", 'o:"defender"'],
+  ] as const)("keeps the same archetype searches for both printings of %s", (name, cmc, power, toughness, expected) => {
+    const stats = { name, type_line: "Creature", cmc, power, toughness };
+    const face = { object: "card_face" as const, ...stats };
+    const params = { focus_card: name, synergy_type: "archetype", include_lands: true, arena_only: false };
+    const regular = buildSynergyQueries(makeCard(stats), params);
+    const reversible = buildSynergyQueries(makeCard({
+      name: name + " // " + name, layout: "reversible_card", type_line: undefined, cmc: undefined, card_faces: [face, face],
+    }), params);
+    expect(regular.join(" ")).toContain(expected);
+    expect(reversible).toEqual(regular);
+  });
+
   it("renders semantic patterns as Oracle regular expressions and ordinary symbols as literals", () => {
     const queries = buildSynergyQueries(makeCard({
       oracle_text: "Sacrifice a creature. Mill three cards. Put a +1/+1 counter on target creature.",
@@ -116,8 +131,13 @@ describe("buildSynergyQueries", () => {
     };
     const queries = buildSynergyQueries(makeCard({
       name: "Sanar, Unfinished Genius // Wild Idea",
-      type_line: "Legendary Creature — Goblin Sorcerer",
-      oracle_text: "Sanar enters prepared.\n{T}: Create a Treasure token. Activate only if you've cast an instant or sorcery spell this turn.",
+      layout: "prepare",
+      type_line: "Legendary Creature — Goblin Sorcerer // Sorcery",
+      card_faces: [
+        { object: "card_face", name: "Sanar, Unfinished Genius", type_line: "Legendary Creature — Goblin Sorcerer",
+          oracle_text: "Sanar enters prepared.\n{T}: Create a Treasure token. Activate only if you've cast an instant or sorcery spell this turn." },
+        { object: "card_face", name: "Wild Idea", type_line: "Sorcery", oracle_text: "Search your library for an instant or sorcery card." },
+      ],
       color_identity: ["U", "R"],
     }), params);
 
@@ -516,6 +536,77 @@ describe("FindSynergisticCardsTool", () => {
   });
 });
 
+describe("Oracle evidence for synergy candidates", () => {
+  const upkeep = createCard("ring", "semantic", {
+    name: "The One Ring", oracle_text: "At the beginning of your upkeep, you lose 1 life for each burden counter on The One Ring.",
+  });
+  const params = { include_lands: false, arena_only: false, synergy_type: "mechanic" };
+
+  it.each([
+    ["Obeka, Brute Chronologist", "{T}: The player whose turn it is may end the turn."],
+    ["Extra Upkeep", "Skip your upkeep step."],
+    ["Ordinary upkeep", "At the beginning of your upkeep, you gain 1 life."],
+  ])("does not attribute extra upkeep steps to %s", (name, oracle_text) => {
+    const focus = makeCard({ name, oracle_text });
+    const queries = buildSynergyQueries(focus, { ...params, focus_card: name });
+    expect(queries.join(" ")).not.toContain("beginning of your upkeep");
+    const text = formatResultsWithSynergyExplanations({ object: "list", total_cards: 1, has_more: false, data: [upkeep] }, focus);
+    expect(text).not.toContain("extra upkeep");
+  });
+
+  it("matches additional steps from Oracle text and warns that repeating costs can hurt", async () => {
+    const focus = makeCard({ name: "Obeka, Splitter of Seconds",
+      oracle_text: "Whenever Obeka deals combat damage to a player, you get that many additional upkeep steps after this phase." });
+    const searchCards = vi.fn().mockResolvedValue({ data: [upkeep] });
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({ ...params, focus_card: focus.name, limit: 1 });
+    expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({ query: expect.stringContaining("beginning of your upkeep") }));
+    expect(result.content[0].text).toContain("additional upkeep");
+    expect(result.content[0].text).toContain("drawbacks");
+    expect(result.content[0].text).not.toContain("Benefits from");
+  });
+
+  it("checks each face and distinguishes extra combat from an ordinary attack", () => {
+    const focus = makeCard({ layout: "modal_dfc", name: "Front // Back", card_faces: [
+      { object: "card_face", name: "Front", type_line: "Creature", oracle_text: "Vigilance" },
+      { object: "card_face", name: "Back", type_line: "Enchantment", oracle_text: "After this phase, there is an additional combat phase." },
+    ] });
+    const queries = buildSynergyQueries(focus, { ...params, focus_card: focus.name }).join(" ");
+    expect(queries).toContain('o:"vigilance"');
+    expect(queries).toContain("combat damage");
+    const candidate = createCard("attacker", "semantic", { card_faces: [
+      { object: "card_face", name: "Attacker", type_line: "Creature", oracle_text: "Whenever this creature attacks, draw a card." },
+    ] });
+    const response = { object: "list" as const, total_cards: 1, has_more: false, data: [candidate] };
+    expect(formatResultsWithSynergyExplanations(response, focus)).toContain("additional combat");
+    const attack = makeCard({ oracle_text: "Whenever this creature attacks, scry 1." });
+    const text = formatResultsWithSynergyExplanations(response, attack);
+    expect(text).toContain("draw a card");
+    expect(text).not.toMatch(/(?:extra|additional) combat/);
+  });
+
+  it("does not claim that there are no matches when every search failed", async () => {
+    const tool = new FindSynergisticCardsTool({
+      getCard: async () => makeCard({ oracle_text: "Flying" }),
+      searchCards: vi.fn().mockRejectedValue(new Error("Unavailable")),
+    } as never);
+    const result = await tool.execute({ ...params, focus_card: "Card FOCUS" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("All candidate searches failed");
+  });
+
+  it("distinguishes an unsupported pattern from a search that returned no cards", async () => {
+    const searchCards = vi.fn();
+    const tool = new FindSynergisticCardsTool({
+      getCard: async () => makeCard({ type_line: "Creature — Bear", oracle_text: "" }), searchCards,
+    } as never);
+    const result = await tool.execute({ ...params, focus_card: "Card FOCUS" });
+    expect(searchCards).not.toHaveBeenCalled();
+    expect(result.content[0].text).toContain("No candidate search was run");
+    expect(result.content[0].text).not.toContain("No synergistic cards found");
+  });
+});
+
 describe("formatResultsWithSynergyExplanations", () => {
   it("groups layered results without repeated filtering changing visible output", () => {
     const output = formatResultsWithSynergyExplanations(
@@ -529,8 +620,7 @@ describe("formatResultsWithSynergyExplanations", () => {
           createCard("theme", "thematic"),
         ],
       },
-      null,
-      "artifact token theme"
+      null
     );
 
     expect(output).toContain("Strategic Synergies");

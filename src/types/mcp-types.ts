@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { MagicFormat, SET_TYPES } from "./scryfall-api.js";
 import { DEFAULT_SCRYFALL_USER_AGENT } from "../version.js";
 import {
@@ -6,6 +7,7 @@ import {
   normalizedEnum
 } from "../utils/input-normalization.js";
 import { SCRYFALL_LANGUAGE_CODES } from "../utils/scryfall-languages.js";
+import { SET_CODE } from "../utils/card-identity.js";
 
 // Tool Parameter Schemas
 export const SearchCardsParamsSchema = z.object({
@@ -49,7 +51,7 @@ export const GetCardParamsSchema = z.object({
   identifier: trimmedString(1, "Identifier cannot be empty"),
   set: z.preprocess(
     (value) => typeof value === "string" ? value.trim().toLowerCase() : value,
-    z.string().regex(/^[a-z0-9]{3,8}$/i, "Expected a 3-8 character set code")
+    z.string().regex(SET_CODE, "Expected a 3-8 character set code")
   ).optional(),
   lang: normalizedEnum(SCRYFALL_LANGUAGE_CODES).optional().default("en"),
   face: normalizedEnum(["front", "back"]).optional(),
@@ -187,6 +189,7 @@ export interface ToolDefinition {
   name: string;
   title?: string;
   description: string;
+  outputSchema?: Tool["outputSchema"];
   inputSchema: {
     type: "object";
     properties: Record<
@@ -279,7 +282,12 @@ export interface CacheEntry<T> {
 }
 
 // Formatted Response Types
-export interface FormattedCard {
+export type FormattedCard = {
+  id: string;
+  oracle_id?: string;
+  scryfall_uri: string;
+  lang: string;
+  printed_name?: string;
   name: string;
   mana_cost?: string;
   type_line: string;
@@ -291,18 +299,19 @@ export interface FormattedCard {
   collector_number: string;
   arena_id?: number;
   rarity: string;
+  price_fetched_at?: string;
   prices: {
-    usd?: string;
-    eur?: string;
-    tix?: string;
+    usd?: string | null;
+    eur?: string | null;
+    tix?: string | null;
   };
   legalities: Record<string, string>;
   image_url?: string;
   color_identity?: string[];
   games?: string[];
-}
+};
 
-export interface FormattedSearchResult {
+export type FormattedSearchResult = {
   total_cards: number;
   has_more: boolean;
   cards: FormattedCard[];
@@ -312,7 +321,7 @@ export interface FormattedSearchResult {
     total_pages?: number;
     next_page?: string;
   };
-}
+};
 
 export interface FormattedSet {
   name: string;

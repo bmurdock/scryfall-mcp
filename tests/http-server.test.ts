@@ -535,7 +535,7 @@ describe("HTTP transport entrypoint", () => {
     // Gate the upstream so both the initial read and follow-up page use the
     // real resource implementation without contacting Scryfall.
     Object.assign((appServer as unknown as { scryfallClient: object }).scryfallClient, {
-      getBulkDataInfo: async () => [{ type: "oracle_cards", updated_at: "2026-04-19T00:00:00Z" }],
+      getBulkDataInfo: async () => [{ type: "oracle_cards", updated_at: "2026-04-19T00:00:00Z", jsonl_download_uri: "https://data.scryfall.io/test.jsonl.gz" }],
       streamBulkData: async function* () {
         begin();
         await pendingResult;
