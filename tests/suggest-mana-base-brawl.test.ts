@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { calculateLandCount } from '../src/tools/suggest-mana-base/planner.js';
 import { SuggestManaBaseTool } from '../src/tools/suggest-mana-base.js';
 
+it.each([
+  ['commander', 'BG', 'budget'],
+  ['modern', 'BG', 'moderate'],
+  ['standard', 'RG', 'moderate'],
+  ['legacy', 'BR', 'no_limit'],
+])('limits %s advice to compatible fixing categories', async (format, color_requirements, budget) => {
+  const result = await new SuggestManaBaseTool().execute({ format, color_requirements, budget });
+  expect(result.isError).toBeUndefined();
+  expect(result.content[0].text).not.toMatch(/Temple of Epiphany|Tranquil Cove|Hallowed Fountain|Adarkar Wastes|Tundra/);
+  expect(result.content[0].text).toContain('search_cards');
+});
+
 describe('calculateLandCount for Brawl', () => {
   it('recommends Commander-like land counts for 100-card Historic Brawl', () => {
     expect(calculateLandCount({

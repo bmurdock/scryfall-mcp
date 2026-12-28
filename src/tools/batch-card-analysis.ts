@@ -1,4 +1,5 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { currentRequestSignal } from '../services/request-context.js';
 import { RateLimitError, ValidationError, BatchCardAnalysisParams } from '../types/mcp-types.js';
 import { MagicFormat } from '../types/scryfall-api.js';
 import { normalizeLowercaseString, normalizeStringArray } from '../utils/input-normalization.js';
@@ -10,7 +11,7 @@ import {
   analyzeSynergy,
   generateSuggestions,
 } from './batch-card-analysis/analyzers.js';
-import { fetchCardsWithConcurrency } from './batch-card-analysis/fetcher.js';
+import { fetchBatchCards, formatFuzzyResolutions } from './batch-card-analysis/fetcher.js';
 import { ValidatedBatchCardAnalysisParams } from './batch-card-analysis/types.js';
 
 /**
@@ -119,7 +120,10 @@ export class BatchCardAnalysisTool {
   async execute(args: unknown) {
     try {
       const params = this.validateParams(args);
-      const cards = await fetchCardsWithConcurrency(this.scryfallClient, params.card_list);
+      const needsPrices = params.include_suggestions || ['prices', 'comprehensive'].includes(params.analysis_type);
+      const { cards, fuzzyResolutions } = await fetchBatchCards(this.scryfallClient, params.card_list, {
+        match: 'exact', fallbackToFuzzy: true, cacheType: needsPrices ? 'card_prices' : 'card_details',
+      });
 
       let analysisResult: string;
       switch (params.analysis_type) {
@@ -150,11 +154,12 @@ export class BatchCardAnalysisTool {
         content: [
           {
             type: 'text',
-            text: analysisResult
+            text: formatFuzzyResolutions(fuzzyResolutions) + analysisResult
           }
         ]
       };
     } catch (error) {
+      currentRequestSignal()?.throwIfAborted();
       if (error instanceof RateLimitError) {
         const retry = error.retryAfter !== undefined ? ` Retry after ${error.retryAfter}s.` : '';
         return {

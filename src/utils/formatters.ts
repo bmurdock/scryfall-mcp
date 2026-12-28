@@ -1,5 +1,19 @@
 import { ScryfallCard, ScryfallSet, ScryfallSearchResponse, Legalities } from '../types/scryfall-api.js';
 import { FormattedCard, FormattedSearchResult, FormattedSet } from '../types/mcp-types.js';
+import { priceObservation } from '../services/card-lookup.js';
+
+export function formatPriceEvidence(card: ScryfallCard): string {
+  const { fetchedAt } = priceObservation(card);
+  const printing = card.set && card.collector_number ? card.set.toUpperCase() + ' #' + card.collector_number : card.set_name;
+  return [printing, fetchedAt && 'retrieved ' + fetchedAt].filter(Boolean).join(' · ');
+}
+
+export function formatPromptPrice(card: ScryfallCard): string {
+  if (priceObservation(card).expired) return 'Cached quote expired. Check get_card_prices.';
+  if (!card.prices.usd) return 'Not available';
+  const evidence = formatPriceEvidence(card);
+  return '$' + card.prices.usd + (evidence ? ' (' + evidence + ')' : '');
+}
 
 export function formatPriceAmount(amount: string, currency: string): string {
   if (currency === 'usd') return `$${amount}`;
@@ -46,7 +60,7 @@ export function formatCard(card: ScryfallCard, includeImage = true, face?: CardF
     collector_number: card.collector_number,
     arena_id: arenaId,
     rarity: card.rarity,
-    prices: {
+    prices: priceObservation(card).expired ? {} : {
       usd: card.prices.usd,
       eur: card.prices.eur,
       tix: card.prices.tix
@@ -263,7 +277,11 @@ export function formatCardDetails(card: ScryfallCard, includeImage = true, face?
     .join(', ');
   
   if (prices) {
-    result += `**Prices:** ${prices}\n`;
+    result += '**Prices:** ' + prices + '\n';
+    const evidence = formatPriceEvidence(card);
+    if (evidence) result += evidence + '\n';
+  } else if (priceObservation(card).expired) {
+    result += 'The cached price has expired. Use get_card_prices for a new quote.\n';
   }
   
   // Legalities
@@ -349,6 +367,7 @@ export function formatCardPrices(card: ScryfallCard, currency = 'usd'): string {
   if (result === `# Prices for ${card.name}\n\n`) {
     result += 'No price data available for this currency.';
   }
-  
+  const evidence = formatPriceEvidence(card);
+  if (evidence) result += '\n' + evidence + '\n';
   return result;
 }

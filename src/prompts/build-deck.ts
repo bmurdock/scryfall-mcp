@@ -1,7 +1,7 @@
 import { defaultDeckSize } from '../utils/deck-size.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCardIdentifier } from '../utils/validators.js';
-import { formatCard } from '../utils/formatters.js';
+import { formatCard, formatPromptPrice } from '../utils/formatters.js';
 import { ScryfallAPIError, ValidationError, RateLimitError } from '../types/mcp-types.js';
 
 /**
@@ -87,7 +87,7 @@ Build a competitive ${format} deck centered around the following card:
 **Oracle Text:** ${formattedCard.oracle_text || 'No text'}
 ${formattedCard.power && formattedCard.toughness ? `**Power/Toughness:** ${formattedCard.power}/${formattedCard.toughness}` : ''}
 **Rarity:** ${formattedCard.rarity}
-**Current Price:** ${formattedCard.prices.usd ? `$${formattedCard.prices.usd}` : 'Not available'}
+**Scryfall price for this printing** ${formatPromptPrice(card)}
 
 ## Deck Building Parameters
 - **Format:** ${format.toUpperCase()}

@@ -1,4 +1,5 @@
 import { Prices, ScryfallCard } from '../../types/scryfall-api.js';
+import { formatPriceEvidence } from '../../utils/formatters.js';
 import { ValidatedBatchCardAnalysisParams } from './types.js';
 
 export const getPriceForCurrency = (prices: Prices, currency: string): string | undefined =>
@@ -136,6 +137,12 @@ export function analyzePrices(cards: ScryfallCard[], currency: string): string {
   result += `- Expensive (≥${formatCurrencyAmount(currency, 10)}): ${expensiveCount} cards\n`;
   result += `- Moderate (${formatCurrencyAmount(currency, 1)}-${formatCurrencyAmount(currency, 10)}): ${moderateCount} cards\n`;
   result += `- Budget (<${formatCurrencyAmount(currency, 1)}): ${budgetCount} cards\n\n`;
+
+  const quotes = new Set(pricedCards.map(({ card, priceLabel }) => {
+    const evidence = formatPriceEvidence(card);
+    return evidence && '- ' + card.name + ' · ' + currency.toUpperCase() + ' ' + priceLabel + ' · ' + evidence;
+  }).filter(Boolean));
+  if (quotes.size) result += '**Quotes by printing:**\n' + [...quotes].join('\n') + '\n\n';
 
   if (expensiveCount > 0) {
     result += `**Most Expensive Cards:**\n`;

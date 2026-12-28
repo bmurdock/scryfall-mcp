@@ -101,6 +101,16 @@ describe("ScryfallClient.getSets", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("excludes releases exactly on either requested date", async () => {
+    const sets = ["2023-12-31", "2024-01-01", "2024-01-02"].map(released_at =>
+      createSet({ released_at })
+    );
+    fetchMock.mockResolvedValue({ status: 200, json: async () => createSetListResponse(sets) });
+    expect(await client.getSets({ released_after: "2024-01-01" })).toEqual([sets[2]]);
+    expect(await client.getSets({ released_before: "2024-01-01" })).toEqual([sets[0]]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not reuse a filtered view after the canonical set snapshot refreshes", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
@@ -118,10 +128,12 @@ describe("ScryfallClient.getSets", () => {
       });
 
     await client.getSets();
-    vi.setSystemTime(new Date("2026-01-07T00:00:00.000Z"));
+    // Advance both the cache clock and the monotonic request clock.
+    const day = 24 * 60 * 60 * 1000;
+    vi.advanceTimersByTime(6 * day);
     expect((await client.getSets({ query: "set" })).map((set) => set.code)).toEqual(["old"]);
 
-    vi.setSystemTime(new Date("2026-01-09T00:00:00.000Z"));
+    vi.advanceTimersByTime(2 * day);
     expect((await client.getSets({ query: "set" })).map((set) => set.code)).toEqual(["new"]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 

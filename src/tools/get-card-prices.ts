@@ -9,6 +9,7 @@ import {
 import { MagicFormat, Prices, ScryfallCard } from '../types/scryfall-api.js';
 import { excludeLogicalCardFromQuery, isSameLogicalCard } from '../utils/card-identity.js';
 import { currentRequestSignal } from '../services/request-context.js';
+import { resolveCardName } from '../services/card-lookup.js';
 
 function unavailableComparison(category: 'Lower' | 'Higher', error: unknown): string {
   const retry = error instanceof RateLimitError && error.retryAfter !== undefined
@@ -95,7 +96,8 @@ export class GetCardPricesTool {
           unique: 'cards'
         });
 
-        const cheaperAlternatives = cheaperResults.data.filter(alt => !isSameLogicalCard(alt, card)).slice(0, 3);
+        const cheaperAlternatives = cheaperResults.data.filter(alt => !isSameLogicalCard(alt, card) &&
+          Number.parseFloat(getPriceForCurrency(alt.prices, currency) ?? '') < currentPrice).slice(0, 3);
         if (cheaperAlternatives.length > 0) {
           alternatives += '\n\n*Lower-Priced Candidates:*';
           for (const alt of cheaperAlternatives) {
@@ -124,7 +126,8 @@ export class GetCardPricesTool {
           unique: 'cards'
         });
 
-        const upgradeAlternatives = expensiveResults.data.filter(alt => !isSameLogicalCard(alt, card)).slice(0, 3);
+        const upgradeAlternatives = expensiveResults.data.filter(alt => !isSameLogicalCard(alt, card) &&
+          Number.parseFloat(getPriceForCurrency(alt.prices, currency) ?? '') > currentPrice).slice(0, 3);
         if (upgradeAlternatives.length > 0) {
           alternatives += '\n\n*Higher-Priced Candidates:*';
           for (const alt of upgradeAlternatives) {
@@ -150,9 +153,9 @@ export class GetCardPricesTool {
       const params = validateGetCardPricesParams(args);
 
       // First, resolve the card identifier to get the card
-      let card;
+      let resolution;
       try {
-        card = await this.scryfallClient.getCard({ identifier: params.card_identifier }, 'card_prices');
+        resolution = await resolveCardName(this.scryfallClient, params.card_identifier, 'card_prices');
       } catch (error) {
         if (error instanceof ScryfallAPIError && error.status === 404) {
           return {
@@ -169,7 +172,9 @@ export class GetCardPricesTool {
       }
 
       // Format price information
-      let responseText = formatCardPrices(card, params.currency);
+      const { card, fuzzy } = resolution;
+      let responseText = fuzzy ? 'Fuzzy match: ' + params.card_identifier + ' -> ' + card.name + '\n\n' : '';
+      responseText += formatCardPrices(card, params.currency);
 
       // Add format context if specified
       if (params.format_context) {

@@ -8,6 +8,7 @@
 
 import { TypeConcept, SubtypeConcept } from '../types.js';
 import { containsWholePhrase } from '../text-matching.js';
+import { ValidationError } from '../../types/mcp-types.js';
 
 type CardTypeDefinition = Pick<TypeConcept, 'type' | 'supertype' | 'function' | 'confidence'>;
 
@@ -76,10 +77,10 @@ export class TypePatternEngine {
   // Only type nouns can extend an exclusion. Stop before an unrelated OR
   // (for example, a choice of formats) or the next required property.
   private readonly typeNoun = '(?:' + [...this.cardTypes]
-    .filter(([, entry]) => entry.type && !entry.type.startsWith('-') && !entry.function)
+    .filter(([, entry]) => entry.supertype || (entry.type && !entry.type.startsWith('-') && !entry.function))
     .map(([word]) => word).join('|') + ')';
   private readonly excludedTypes = new RegExp(
-    '\\b(?:non[- ]?([a-z]+)|(?:not|without|excluding) (' + this.typeNoun + '(?: or ' + this.typeNoun + ')*))\\b',
+    '\\b(?:non[- ]?([a-z]+)|(?:no|not|without|excluding) (' + this.typeNoun + '(?: or ' + this.typeNoun + ')*))\\b',
     'g'
   );
 
@@ -145,7 +146,7 @@ export class TypePatternEngine {
   /**
    * Extract type concepts from natural language text
    */
-  extract(text: string): TypeConcept[] {
+  extract(text: string, matched?: Set<string>): TypeConcept[] {
     const concepts: TypeConcept[] = [];
     // Consume negative and alternative phrases before scanning individual
     // words so that "non-creature" cannot also contribute a positive type.
@@ -153,18 +154,26 @@ export class TypePatternEngine {
     const lowerText = text.toLowerCase()
       .replace(this.excludedTypes, (phrase, single: string | undefined, chain: string | undefined) => {
         for (const word of (single ?? chain!).split(' or ')) {
-          const type = this.cardTypes.get(word)?.type;
+          const entry = this.cardTypes.get(word);
+          const type = entry?.type ?? entry?.supertype;
           if (!type || type.startsWith('-') || (single && type.includes(' '))) return phrase;
           for (const alternative of type.split(' OR ')) {
             concepts.push({ type: '-t:' + alternative, confidence: 0.95 });
           }
         }
+        matched?.add(phrase);
         return ' ';
       });
+    let chainEnd: number | undefined;
     for (const match of lowerText.matchAll(/\b([a-z]+)(?= or ([a-z]+)\b)/g)) {
       const left = this.cardTypes.get(match[1])?.type;
       const right = this.cardTypes.get(match[2])?.type;
-      if (left && right) {
+      if (left && right && !left.startsWith('-') && !right.startsWith('-')) {
+        if (chainEnd !== undefined && chainEnd !== match.index) {
+          throw new ValidationError('Use search_cards to group separate sets of type alternatives.');
+        }
+        chainEnd = match.index + match[1].length + ' or '.length;
+        matched?.add(match[1] + ' or ' + match[2]);
         choices.add(left);
         choices.add(right);
       }
@@ -172,6 +181,7 @@ export class TypePatternEngine {
 
     for (const [pattern, definition] of this.cardTypes) {
       if (containsWholePhrase(lowerText, pattern)) {
+        matched?.add(pattern);
         concepts.push({
           type: definition.type,
           anyOf: definition.type ? choices.has(definition.type) : false,
@@ -189,12 +199,13 @@ export class TypePatternEngine {
   /**
    * Extract subtype concepts from natural language text
    */
-  extractSubtypes(text: string): SubtypeConcept[] {
+  extractSubtypes(text: string, matched?: Set<string>): SubtypeConcept[] {
     const concepts: SubtypeConcept[] = [];
     const lowerText = text.toLowerCase();
     
     for (const [pattern, definition] of this.subtypes) {
       if (containsWholePhrase(lowerText, pattern)) {
+        matched?.add(pattern);
         concepts.push({
           subtype: definition.subtype,
           category: definition.category,

@@ -408,7 +408,7 @@ export class FindSynergisticCardsTool {
     return {
       format: params.format,
       arenaOnly: params.arena_only,
-      colorIdentity: resolveColorIdentityConstraint(params.color_identity, focusCard),
+      colorIdentity: resolveColorIdentityConstraint(params, focusCard),
     };
   }
 

@@ -36,6 +36,7 @@ export interface RateLimiterExecuteOptions {
 export class RateLimiter {
   private queue: QueuedRequest[] = [];
   private lastRequestTime = 0;
+  private lastDispatch = -Infinity;
   private processing = false;
   private consecutiveErrors = 0;
   private readonly maxQueueSize: number;
@@ -110,7 +111,7 @@ export class RateLimiter {
           request.signal?.throwIfAborted();
           await this.enforceRateLimit(request.minIntervalMs, request.signal);
           request.signal?.throwIfAborted();
-          const result = await request.run();
+          const result = await this.dispatch(request);
           request.signal?.throwIfAborted();
           this.resolveRequest(request, result);
         } catch (error) {
@@ -140,31 +141,39 @@ export class RateLimiter {
     await this.execute(async () => undefined);
   }
 
-  /**
-   * Enforces the minimum interval between requests
-   */
+  private dispatch(request: QueuedRequest): Promise<unknown> {
+    try {
+      return request.run();
+    } finally {
+      // The client starts fetch synchronously. Include setup in the first dispatch
+      // without waiting for the response or restoring state cleared by reset().
+      if (this.activeRequest === request) {
+        this.lastDispatch = performance.now();
+        this.lastRequestTime = Date.now();
+      }
+    }
+  }
+
   private async enforceRateLimit(requestMinInterval?: number, signal?: AbortSignal): Promise<void> {
-    const now = Date.now();
-    const timeSinceLastRequest = now - this.lastRequestTime;
+    const now = performance.now();
     const effectiveMinInterval = Math.max(this.minInterval, requestMinInterval ?? 0);
-    
-    // Calculate delay including exponential backoff for errors
-    let delay = Math.max(0, effectiveMinInterval - timeSinceLastRequest);
-    delay = Math.max(delay, this.nextAllowedRequestTime - now);
-    
+    const retryDelay = Math.max(0, this.nextAllowedRequestTime - Date.now());
+    let deadline = Math.max(this.lastDispatch + effectiveMinInterval, now + retryDelay);
+
     if (this.consecutiveErrors > 0) {
       const backoffDelay = Math.min(
         effectiveMinInterval * Math.pow(this.backoffMultiplier, this.consecutiveErrors),
         this.maxBackoffMs
       );
-      delay = Math.max(delay, backoffDelay);
+      deadline = Math.max(deadline, now + backoffDelay);
     }
 
-    if (delay > 0) {
-      await this.sleep(delay, signal);
+    // Timers can wake early. Recheck the same deadline without repeating backoff.
+    let remaining = deadline - performance.now();
+    while (remaining > 0) {
+      await this.sleep(Math.ceil(remaining), signal);
+      remaining = deadline - performance.now();
     }
-
-    this.lastRequestTime = Date.now();
   }
 
   /**
@@ -264,6 +273,7 @@ export class RateLimiter {
 
     this.consecutiveErrors = 0;
     this.lastRequestTime = 0;
+    this.lastDispatch = -Infinity;
     this.nextAllowedRequestTime = 0;
     this.circuitOpenedAt = null;
   }
@@ -356,8 +366,7 @@ export class RateLimiter {
    */
   getEstimatedWaitTime(): number {
     const now = Date.now();
-    const timeSinceLastRequest = now - this.lastRequestTime;
-    const baseDelay = Math.max(0, this.minInterval - timeSinceLastRequest);
+    const baseDelay = Math.max(0, Math.ceil(this.lastDispatch + this.minInterval - performance.now()));
     const backoffDelay = this.getCurrentBackoffDelay();
     const throttleDelay = Math.max(0, this.nextAllowedRequestTime - now);
     

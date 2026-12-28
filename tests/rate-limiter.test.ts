@@ -35,6 +35,42 @@ describe("RateLimiter", () => {
     }
   });
 
+  it("paces actual dispatches even when the first request takes longer to prepare", async () => {
+    vi.useFakeTimers();
+    const limiter = new RateLimiter(100);
+    const starts: number[] = [];
+    await limiter.execute(async () => {
+      vi.advanceTimersByTime(3);
+      starts.push(performance.now());
+    });
+    const next = limiter.execute(async () => starts.push(performance.now()), { minIntervalMs: 500 });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(starts).toEqual([3]);
+    await vi.advanceTimersByTimeAsync(1);
+    await next;
+    expect(starts).toEqual([3, 503]);
+  });
+
+  it("rechecks the elapsed time when a pacing timer fires early", async () => {
+    vi.useFakeTimers();
+    const limiter = new RateLimiter(100);
+    const starts: number[] = [];
+    const send = async () => starts.push(performance.now());
+    await limiter.execute(send);
+    const schedule = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", (callback: () => void, ms: number) => schedule(callback, Math.max(1, ms - 1)));
+    try {
+      const next = limiter.execute(send);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(starts).toEqual([0]);
+      await vi.advanceTimersByTimeAsync(1);
+      await next;
+      expect(starts).toEqual([0, 100]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("allows one recovery probe after the circuit cooldown", async () => {
     vi.useFakeTimers();
     const limiter = new RateLimiter(100, 3, 2, 1_000);

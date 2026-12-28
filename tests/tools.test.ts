@@ -779,7 +779,7 @@ describe('MCP Tools', () => {
       });
 
       expect(result.isError).toBeUndefined();
-      expect(mockScryfallClient.getCard).toHaveBeenCalledWith({ identifier: 'Lightning Bolt' });
+      expect(mockScryfallClient.getCard).toHaveBeenCalledWith({ identifier: 'Lightning Bolt', match: 'exact' }, 'card_prices');
       expect(mockScryfallClient.searchCards).toHaveBeenCalledWith(expect.objectContaining({
         order: 'usd',
         query: expect.stringContaining('f:modern')
@@ -1074,7 +1074,7 @@ describe('MCP Tools', () => {
       });
 
       expect(result.isError).toBeUndefined();
-      expect(mockScryfallClient.getCard).toHaveBeenCalledWith({ identifier: 'Lightning Bolt' }, 'card_prices');
+      expect(mockScryfallClient.getCard).toHaveBeenCalledWith({ identifier: 'Lightning Bolt', match: 'exact' }, 'card_prices');
       expect(result.content[0].text).toContain('Paper');
       expect(result.content[0].text).toContain('MODERN Legality');
     });
@@ -1204,7 +1204,7 @@ describe('MCP Tools', () => {
       });
 
       expect(result.isError).toBeUndefined();
-      expect(mockScryfallClient.getCard).toHaveBeenCalledWith({ identifier: 'Lightning Bolt' });
+      expect(mockScryfallClient.getCard).toHaveBeenCalledWith({ identifier: 'Lightning Bolt', match: 'exact' }, 'card_prices');
       expect(result.content[0].text).toContain('Price Analysis');
       expect(result.content[0].text).toContain('USD 1.50');
     });
@@ -1357,8 +1357,8 @@ describe('MCP Tools', () => {
 
       await Promise.resolve();
       expect(mockScryfallClient.getCard).toHaveBeenCalledTimes(2);
-      expect(mockScryfallClient.getCard).toHaveBeenNthCalledWith(1, { identifier: 'Lightning Bolt', match: 'exact' });
-      expect(mockScryfallClient.getCard).toHaveBeenNthCalledWith(2, { identifier: 'Mountain', match: 'exact' });
+      expect(mockScryfallClient.getCard).toHaveBeenNthCalledWith(1, { identifier: 'Lightning Bolt', match: 'exact' }, 'card_prices');
+      expect(mockScryfallClient.getCard).toHaveBeenNthCalledWith(2, { identifier: 'Mountain', match: 'exact' }, 'card_prices');
 
       mountainLookup.resolve({
         id: 'mountain-id',

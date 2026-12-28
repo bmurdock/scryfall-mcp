@@ -243,6 +243,25 @@ describe('AnalyzeDeckCompositionTool Brawl land recommendations', () => {
 });
 
 describe('deck report type lines', () => {
+  it.each([
+    ['transform', 24, false],
+    ['modal_dfc', 28, true],
+  ])('counts playable land sources separately for %s cards', async (layout, sources, cut) => {
+    const tool = new AnalyzeDeckCompositionTool({
+      getCard: async ({ identifier }: { identifier: string }) =>
+        identifier === 'Island' ? islandCard : identifier === 'Opt' ? optCard : {
+          ...optCard, layout, type_line: 'Enchantment // Land',
+          card_faces: [{ type_line: 'Enchantment' }, { type_line: 'Land' }],
+        },
+    } as never);
+    const { content } = await tool.execute({
+      deck_list: '24 Island\n4 Two Faces\n32 Opt', format: 'modern',
+    });
+    expect(content[0].text).toContain('lands: 28');
+    expect(content[0].text).toContain('Playable land sources: ' + sources);
+    expect(content[0].text.includes('Consider reducing lands by 4')).toBe(cut);
+  });
+
   it('counts kindred, battle, and repeated face types by quantity', async () => {
     const tool = new AnalyzeDeckCompositionTool({
       getCard: async ({ identifier }: { identifier: string }) => ({

@@ -3,6 +3,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ReadResourceRequestSchema,
   ListPromptsRequestSchema,
   GetPromptRequestSchema,
@@ -207,11 +208,20 @@ export class ScryfallMCPServer {
       };
     });
 
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+      resourceTemplates: Array.from(this.resources.values()).flatMap(resource =>
+        resource.uriTemplate ? [{
+          name: resource.name, uriTemplate: resource.uriTemplate,
+          description: resource.description, mimeType: resource.mimeType,
+        }] : []),
+    }));
+
     // Read resources
     server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) => {
       const { uri } = request.params;
       const requestId = generateRequestId();
-      const resource = this.resources.get(uri);
+      const resource = this.resources.get(uri) ?? Array.from(this.resources.values()).find(candidate =>
+        candidate.uriTemplate && candidate.getPage && uri.startsWith(candidate.uri + "/"));
 
       mcpLogger.request(requestId, "read_resource", { resourceUri: uri });
 
@@ -232,7 +242,7 @@ export class ScryfallMCPServer {
           ? AbortSignal.any([extra.signal, this.lifecycle.signal])
           : this.lifecycle.signal;
         const data = await withRequestSignal(signal, () =>
-          shareRequest(this.resourceReads, uri, () => resource.getData())
+          shareRequest(this.resourceReads, uri, () => resource.getPage ? resource.getPage(uri) : resource.getData())
         );
         mcpLogger.info({ requestId, resourceUri: uri }, "Resource read completed");
         return {
@@ -246,6 +256,7 @@ export class ScryfallMCPServer {
           ],
         };
       } catch (error) {
+        if (error instanceof ValidationError) throw new McpError(ErrorCode.InvalidParams, error.message);
         const resourceError =
           error instanceof Error
             ? new ResourceError(uri, "read", error, {}, requestId)

@@ -1,7 +1,8 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCount } from '../utils/validators.js';
 import { ValidationError, ScryfallAPIError } from '../types/mcp-types.js';
-import { formatSearchResultsAsText } from '../utils/formatters.js';
+import { formatPriceEvidence, formatSearchResultsAsText } from '../utils/formatters.js';
+import { resolveCardName } from '../services/card-lookup.js';
 import { ScryfallCard } from '../types/scryfall-api.js';
 import { normalizeLowercaseString, normalizeTrimmedString } from '../utils/input-normalization.js';
 import { excludeLogicalCardFromQuery, isSameLogicalCard } from '../utils/card-identity.js';
@@ -151,9 +152,9 @@ export class SearchAlternativesTool {
       const params = this.validateParams(args);
 
       // First, get the target card to analyze its properties
-      let targetCard;
+      let resolution;
       try {
-        targetCard = await this.scryfallClient.getCard({ identifier: params.target_card });
+        resolution = await resolveCardName(this.scryfallClient, params.target_card, 'card_prices');
       } catch (error) {
         if (error instanceof ScryfallAPIError && error.status === 404) {
           return {
@@ -169,6 +170,7 @@ export class SearchAlternativesTool {
         throw error;
       }
 
+      const { card: targetCard, fuzzy } = resolution;
       const targetPrice = Number.parseFloat(targetCard.prices?.usd ?? '');
       if (
         (params.direction === 'cheaper' || params.direction === 'upgrade') &&
@@ -184,10 +186,8 @@ export class SearchAlternativesTool {
       }
 
       // Build search query for alternatives
-      const query = excludeLogicalCardFromQuery(
-        this.buildAlternativesQuery(targetCard, params, targetPrice),
-        targetCard
-      );
+      const { filters, minPrice, maxPrice } = this.buildAlternativesQuery(targetCard, params, targetPrice);
+      const query = excludeLogicalCardFromQuery(filters, targetCard);
 
       // Execute search
       const results = await this.scryfallClient.searchCards({
@@ -197,16 +197,27 @@ export class SearchAlternativesTool {
         unique: 'cards'
       });
 
-      // Filter out the original card from results
-      const alternatives = results.data.filter(card => !isSameLogicalCard(card, targetCard));
+      // Check the displayed printing against the same bounds as the query.
+      const alternatives = results.data.filter(card => {
+        if (isSameLogicalCard(card, targetCard)) return false;
+        const usd = Number.parseFloat(card.prices?.usd ?? '');
+        if (params.direction === 'cheaper' && !(usd < targetPrice)) return false;
+        if (params.direction === 'upgrade' && !(usd > targetPrice)) return false;
+        return (maxPrice === undefined || usd <= maxPrice) && (minPrice === undefined || usd >= minPrice);
+      });
       const filteredResults = {
         ...results,
+        total_cards: alternatives.length === results.data.length ? results.total_cards : alternatives.length,
         data: alternatives
       };
 
       // Format results
       let responseText = `**Alternatives for ${targetCard.name}** (${params.direction}):\n`;
-      responseText += '*Candidates use primary type, nearby mana value, price, and sort-order heuristics; they are not verified functional replacements or upgrades.*\n\n';
+      if (fuzzy) responseText += 'Fuzzy match: ' + params.target_card + ' -> ' + targetCard.name + '\n';
+      if (Number.isFinite(targetPrice)) {
+        responseText += 'Target price: USD ' + targetPrice.toFixed(2) + ' ' + formatPriceEvidence(targetCard) + '\n';
+      }
+      responseText += '*Candidates use primary type, nearby mana value, price, and sort-order heuristics. They are not verified functional replacements or upgrades.*\n\n';
       
       if (filteredResults.data.length === 0) {
         responseText += `No ${params.direction} alternatives found for "${targetCard.name}"`;
@@ -263,7 +274,7 @@ export class SearchAlternativesTool {
     max_price?: number;
     min_price?: number;
     preserve_function: boolean;
-  }, targetPrice: number): string {
+  }, targetPrice: number) {
     let query = '';
 
     // Add format constraint
@@ -309,7 +320,7 @@ export class SearchAlternativesTool {
       query += `usd>=${minPrice} `;
     }
 
-    return query.trim();
+    return { filters: query.trim(), minPrice, maxPrice };
   }
 
   /**

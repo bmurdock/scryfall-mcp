@@ -2,7 +2,7 @@ import { expectLog } from "./helpers/expected-logs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
 import { createHttpAppServer, resolveHttpServerConfig, type HttpServerConfig } from "../src/http.js";
@@ -142,6 +142,28 @@ describe("HTTP transport entrypoint", () => {
     });
   });
 
+  it.each(["forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"])(
+    "refuses unauthenticated proxy traffic with %s on both routes, even without Origin", async header => {
+      const headers = { [header]: "proxy.example.org" };
+      expect((await fetch(new URL("/health", baseUrl), { headers })).status).toBe(403);
+      const mcp = await fetch(baseUrl, { method: "POST", headers, body: "{}" });
+      expect(mcp.status).toBe(403);
+      expect(mcp.headers.get("mcp-session-id")).toBeNull();
+    }
+  );
+
+  it("requires an authenticated gateway for public Host values on a loopback listener", async () => {
+    const status = await new Promise((resolve, reject) => {
+      request(new URL("/health", baseUrl), { headers: { host: "public.example.org" } }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on("error", reject).end();
+    });
+    expect(status).toBe(403);
+    expect((await fetch(new URL("/health", baseUrl))).status).toBe(200);
+    expect(() => resolveHttpServerConfig({ HTTP_TRUST_PROXY_TLS: "true" })).toThrow("HTTP_AUTH_TOKEN");
+  });
+
   it("requires bearer authentication for explicitly configured HTTP authentication", async () => {
     await closeRuntime?.();
 
@@ -149,6 +171,7 @@ describe("HTTP transport entrypoint", () => {
       host: "127.0.0.1",
       port: 0,
       authToken: "test-token",
+      trustProxyTls: true,
       maxSessions: 1,
     });
     server = runtime.server;
@@ -181,6 +204,7 @@ describe("HTTP transport entrypoint", () => {
 
     const unauthorizedHealth = await fetch(new URL("/health", baseUrl));
     expect(unauthorizedHealth.status).toBe(401);
+    expect((await fetch(new URL("/health", baseUrl), { headers: { forwarded: "proto=https" } })).status).toBe(401);
 
     const authorized = await fetch(baseUrl, {
       method: "POST",
@@ -188,6 +212,7 @@ describe("HTTP transport entrypoint", () => {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         authorization: "Bearer test-token",
+        "x-forwarded-proto": "https",
       },
       body,
     });
@@ -195,7 +220,7 @@ describe("HTTP transport entrypoint", () => {
     await authorized.text();
 
     const authorizedHealth = await fetch(new URL("/health", baseUrl), {
-      headers: { authorization: "Bearer test-token" },
+      headers: { authorization: "Bearer test-token", forwarded: "proto=https" },
     });
     expect(authorizedHealth.status).toBe(200);
 
@@ -503,21 +528,20 @@ describe("HTTP transport entrypoint", () => {
 
   it("keeps an active bulk resource read alive through idle cleanup", async () => {
     const appServer = await listenWithIdleCleanup();
-    const resources = (appServer as unknown as {
-      resources: Map<string, { getData: () => Promise<string> }>;
-    }).resources;
-    const bulkResource = resources.get("card-database://bulk");
-    expect(bulkResource).toBeDefined();
-
     let begin!: () => void;
     let finish!: () => void;
     const started = new Promise<void>((resolve) => { begin = resolve; });
     const pendingResult = new Promise<void>((resolve) => { finish = resolve; });
-    bulkResource!.getData = async () => {
-      begin();
-      await pendingResult;
-      return "finished";
-    };
+    // Gate the upstream so both the initial read and follow-up page use the
+    // real resource implementation without contacting Scryfall.
+    Object.assign((appServer as unknown as { scryfallClient: object }).scryfallClient, {
+      getBulkDataInfo: async () => [{ type: "oracle_cards", updated_at: "2026-04-19T00:00:00Z" }],
+      streamBulkData: async function* () {
+        begin();
+        await pendingResult;
+        for (let i = 0; i < 251; i++) yield { object: "card", id: String(i), name: "Test " + i };
+      },
+    });
 
     const client = new Client({ name: "active-resource-idle-test", version: "1.0.0" });
     const transport = new StreamableHTTPClientTransport(baseUrl);
@@ -530,7 +554,10 @@ describe("HTTP transport entrypoint", () => {
       vi.advanceTimersByTime(100);
       await expect(client.ping()).resolves.toEqual({});
       finish();
-      await expect(read).resolves.toMatchObject({ contents: [{ text: "finished" }] });
+      const first = JSON.parse((await read).contents[0].text as string);
+      expect(first.total_cards).toBe(251);
+      const last = await client.readResource({ uri: first.next_page });
+      expect(JSON.parse(last.contents[0].text as string)).toMatchObject({ has_more: false, data: [{ id: "250" }] });
     } finally {
       finish();
       await transport.close().catch(() => undefined);

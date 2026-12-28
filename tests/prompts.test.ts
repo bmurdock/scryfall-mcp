@@ -22,6 +22,20 @@ const client = {
 };
 
 describe("MCP prompts", () => {
+  it.each(["legal", "banned", "not_legal", "restricted", undefined])(
+    "states the requested format status even when the summary omits %s", async status => {
+      const getCard = async () => ({ ...card, legalities: status ? { modern: status } : {} });
+      const prompt = await new AnalyzeCardPrompt({ getCard } as never).generatePrompt({
+        card_identifier: card.name, format: " Modern ",
+      });
+      expect(prompt).toContain("**Modern legality:** " + (status ?? "unknown"));
+      if (status !== "legal" && status !== "restricted") {
+        expect(prompt).not.toContain("Rate the card's power level in modern");
+        expect(prompt).toContain("Do not recommend");
+      }
+    }
+  );
+
   it("normalizes format casing for singleton deck structure", async () => {
     const prompt = await new BuildDeckPrompt(client as never).generatePrompt({
       card_identifier: "Test Commander",

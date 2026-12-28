@@ -5,7 +5,7 @@
  * and values, preserving the origin and authority of each constraint.
  */
 
-import { choiceKey, clauses, NUMERIC_OPERATORS } from './query-builder/query-assembly.js';
+import { choiceKey, clauseFamily, clauses, NUMERIC_OPERATORS } from './query-builder/query-assembly.js';
 import { ValidationError } from '../types/mcp-types.js';
 import { 
   ParsedQuery, 
@@ -62,7 +62,7 @@ export class ConceptExtractor {
       confidence: ability.confidence,
     })));
     mappings.push(...parsed.mechanics.map(mechanic => ({
-      operator: 'o',
+      operator: 'kw',
       value: mechanic.mechanic,
       negation: mechanic.negation,
       conjunction: mechanic.choiceGroup === undefined,
@@ -88,6 +88,7 @@ export class ConceptExtractor {
       if (colorConcept.anyOf) {
         mappings.push({ operator: 'c', value: colorConcept.colors.join(''),
           alternatives: colorConcept.colors, negation: colorConcept.negation,
+          comparison: colorConcept.exact ? '=' : undefined,
           confidence: colorConcept.confidence });
       } else if (colorConcept.colorless) {
         mappings.push({
@@ -291,14 +292,14 @@ export class ConceptExtractor {
   }
   
   /**
-   * Map keyword concepts to oracle text searches
+   * Match the keyword itself. Oracle text can merely reference a keyword.
    */
   mapKeywords(keywords: KeywordConcept[]): ConceptMapping[] {
     const mappings: ConceptMapping[] = [];
     
     for (const keyword of keywords) {
       mappings.push({
-        operator: 'o',
+        operator: 'kw',
         value: keyword.keyword,
         negation: keyword.negation,
         conjunction: keyword.choiceGroup === undefined,
@@ -394,9 +395,10 @@ export class ConceptExtractor {
   resolveConflicts(mappings: ConceptMapping[]): ConceptMapping[] {
     const grouped = new Map<string, ConceptMapping[]>();
     for (const mapping of mappings) {
-      const group = grouped.get(mapping.operator) ?? [];
+      const family = clauseFamily(mapping.operator);
+      const group = grouped.get(family) ?? [];
       group.push(mapping);
-      grouped.set(mapping.operator, group);
+      grouped.set(family, group);
     }
     const cost = grouped.get('mana')?.[0].value;
     if (cost && grouped.has('cmc') && !cost.includes('X')) {
@@ -425,7 +427,7 @@ export class ConceptExtractor {
       const unique = new Map<string, ConceptMapping>();
       for (const m of group) {
         const choice = !m.negation && !m.conjunction ? choiceKey(m) : undefined;
-        const key = JSON.stringify([m.value, !!m.negation, m.comparison, !!m.conjunction, m.alternatives, choice]);
+        const key = JSON.stringify([m.operator, m.value, !!m.negation, m.comparison, !!m.conjunction, m.alternatives, choice]);
         if (!unique.has(key)) unique.set(key, m);
       }
       const values = [...unique.values()];
@@ -433,15 +435,16 @@ export class ConceptExtractor {
       const excluded = values.filter(m => m.negation);
       const required = values.filter(m => !m.negation && m.conjunction);
       const choices = clauses(values.filter(m => !m.negation && !m.conjunction));
-      const forbidden = (m: ConceptMapping) => excluded.some(n => n.value === m.value);
+      const sameTerm = (m: ConceptMapping, n: ConceptMapping) => n.operator === m.operator && n.value === m.value;
+      const forbidden = (m: ConceptMapping) => excluded.some(n => sameTerm(m, n));
       if (required.some(forbidden) || choices.some(group => group.every(forbidden))) {
         if (operator === 'o') {
-          throw new ValidationError('Conflicting Oracle terms. Remove the required or excluded occurrence.');
+          throw new ValidationError('Conflicting requirements. Remove an exclusion or change the required terms.');
         }
         const name = operator === 't' ? 'type' : 'format';
         throw new ValidationError('Conflicting ' + name + ' requirements. Check required and excluded ' + name + 's.');
       }
-      const remaining = choices.flatMap(group => group.some(c => required.some(m => c.value === m.value))
+      const remaining = choices.flatMap(group => group.some(c => required.some(m => sameTerm(c, m)))
         ? [] : group.filter(m => !forbidden(m)));
       return [...remaining, ...required, ...excluded];
     });

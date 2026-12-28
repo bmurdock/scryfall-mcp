@@ -16,6 +16,9 @@ import { EnvValidators } from "../utils/env-parser.js";
 import { filterSets } from "../utils/set-filters.js";
 import { iterateArrayStream } from "./bulk-json-stream.js";
 import { createSearchWindowCollector } from "./search-window.js";
+import {
+  CARD_ID, SET_NUMBER, isCardName, matchCollection, recordCardFetch, type CardCacheType, type CollectionResponse,
+} from "./card-lookup.js";
 import { currentRequestSignal, shareRequest, withRequestSignal, type SharedRequest } from "./request-context.js";
 
 export interface CardLookupParams {
@@ -68,6 +71,13 @@ export function canonicalCardCacheKey(params: CardLookupParams): string {
   return CacheService.createCardKey(canonicalIdentifier, set, lang || "en", match);
 }
 
+function cardCacheKey(params: CardLookupParams, cacheType: CardCacheType): string {
+  const key = canonicalCardCacheKey(params);
+  return cacheType === "card_prices" ? CacheService.createPriceKey(key) : key;
+}
+
+const COLLECTION_LIMIT = 75;
+
 /**
  * HTTP client for Scryfall API with rate limiting and caching
  */
@@ -75,6 +85,7 @@ export class ScryfallClient {
   private readonly baseUrl = "https://api.scryfall.com";
   private readonly searchApiPageSize = 175;
   private readonly inFlightCardLookups = new Map<string, SharedRequest<ScryfallCard>>();
+  private readonly inFlightCollections = new Map<string, SharedRequest<Map<string, ScryfallCard | null>>>();
   private readonly inFlightSearchPages = new Map<string, SharedRequest<ScryfallSearchResponse>>();
   private readonly inFlightSets = new Map<string, SharedRequest<ScryfallSet[]>>();
   private rateLimiter: RateLimiter;
@@ -101,7 +112,8 @@ export class ScryfallClient {
   private async makeRequest<T = unknown>(
     url: string,
     requestId?: string,
-    notFoundResult?: T
+    notFoundResult?: T,
+    jsonBody?: string
   ): Promise<T> {
     const signal = currentRequestSignal();
     signal?.throwIfAborted();
@@ -117,7 +129,7 @@ export class ScryfallClient {
       this.assertCircuitClosed(url, reqId);
 
       try {
-        const { response, data } = await this.fetchJsonResponse<T>(url);
+        const { response, data } = await this.fetchJsonResponse<T>(url, jsonBody);
 
         let result = data;
         if (response.status >= 400) {
@@ -185,10 +197,11 @@ export class ScryfallClient {
     throw error;
   }
 
-  private async fetchJsonResponse<T>(url: string): Promise<{ response: Response; data: T }> {
+  private async fetchJsonResponse<T>(url: string, jsonBody?: string): Promise<{ response: Response; data: T }> {
     return this.fetchWithTimeout(url, {
       ...REQUIRED_HEADERS,
       "User-Agent": this.userAgent,
+      ...(jsonBody ? { "Content-Type": "application/json" } : {}),
     }, async (response) => {
       // Throttling is defined by status/headers, even for an empty or HTML body.
       if (response.status === 429) {
@@ -207,14 +220,15 @@ export class ScryfallClient {
         }
         return { response, data: undefined as T };
       }
-    });
+    }, this.timeoutMs(), jsonBody);
   }
 
   private async fetchWithTimeout<T>(
     url: string,
     headers: Record<string, string>,
     consume: (response: Response) => Promise<T>,
-    timeoutMs = this.timeoutMs()
+    timeoutMs = this.timeoutMs(),
+    jsonBody?: string
   ): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -223,6 +237,7 @@ export class ScryfallClient {
     try {
       const response = await fetch(url, {
         headers,
+        ...(jsonBody ? { method: "POST", body: jsonBody } : {}),
         signal: callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal,
       });
       return await consume(response);
@@ -484,11 +499,10 @@ export class ScryfallClient {
   /**
    * Gets a card by name, set code+number, or Scryfall ID
    */
-  async getCard(params: CardLookupParams, cacheType: 'card_details' | 'card_prices' = 'card_details'): Promise<ScryfallCard> {
+  async getCard(params: CardLookupParams, cacheType: CardCacheType = 'card_details'): Promise<ScryfallCard> {
     currentRequestSignal()?.throwIfAborted();
     const normalizedParams = this.normalizeCardLookupParams(params);
-    const cardKey = canonicalCardCacheKey(normalizedParams);
-    const cacheKey = cacheType === 'card_prices' ? CacheService.createPriceKey(cardKey) : cardKey;
+    const cacheKey = cardCacheKey(normalizedParams, cacheType);
 
     // Check cache first
     const cached = this.cache.getWithStats<ScryfallCard>(cacheKey);
@@ -498,10 +512,58 @@ export class ScryfallClient {
 
     return shareRequest(this.inFlightCardLookups, cacheKey, () => this.fetchCard(normalizedParams)
       .then((data) => {
-        // Cache the result
+        recordCardFetch(data);
         this.cache.setWithType(cacheKey, data, cacheType);
         return data;
       }));
+  }
+
+  /** Yield cache hits first so a later throttle can preserve partial deck results. */
+  async *getCardCollections(identifiers: string[], cacheType: CardCacheType) {
+    const cached = new Map<string, ScryfallCard | null>();
+    const pending = new Map<string, string[]>();
+    for (const name of identifiers) {
+      if (!isCardName(name)) continue;
+      const key = cardCacheKey({ identifier: name, match: "exact" }, cacheType);
+      const hit = this.cache.getWithStats<ScryfallCard>(key);
+      if (hit) {
+        cached.set(name, hit);
+      } else {
+        const normalized = name.trim().toLowerCase();
+        const aliases = pending.get(normalized) ?? [];
+        aliases.push(name);
+        pending.set(normalized, aliases);
+      }
+    }
+    if (cached.size) yield cached;
+    const keys = [...pending.keys()].sort();
+    for (let offset = 0; offset < keys.length; offset += COLLECTION_LIMIT) {
+      currentRequestSignal()?.throwIfAborted();
+      const group = keys.slice(offset, offset + COLLECTION_LIMIT);
+      const requestKey = JSON.stringify([cacheType, group]);
+      const found = await shareRequest(this.inFlightCollections, requestKey, async () => {
+        const names = group.map(key => pending.get(key)![0].trim());
+        const body = JSON.stringify({ identifiers: names.map(name => ({ name })) });
+        const response = await this.makeRequest<CollectionResponse>(
+          this.baseUrl + "/cards/collection", undefined, undefined, body);
+        currentRequestSignal()?.throwIfAborted();
+        if (!Array.isArray(response?.data) || (response.not_found !== undefined && !Array.isArray(response.not_found))) {
+          throw new ScryfallAPIError("Invalid Scryfall collection response", 502);
+        }
+        const matches = matchCollection(names, response);
+        for (const [identifier, card] of matches) {
+          if (!card) continue;
+          recordCardFetch(card);
+          this.cache.setWithType(cardCacheKey({ identifier, match: "exact" }, cacheType), card, cacheType);
+        }
+        return matches;
+      });
+      const page = new Map<string, ScryfallCard | null>();
+      for (const [key, card] of found) {
+        for (const name of pending.get(key)!) page.set(name, card);
+      }
+      yield page;
+    }
   }
 
   private normalizeCardLookupParams(params: CardLookupParams): CardLookupParams {
@@ -518,12 +580,11 @@ export class ScryfallClient {
     let url: URL;
 
     // Check if identifier is a UUID (Scryfall ID)
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (uuidRegex.test(params.identifier)) {
+    if (CARD_ID.test(params.identifier)) {
       url = new URL(`${this.baseUrl}/cards/${params.identifier}`);
     }
     // Check if identifier is set code + collector number
-    else if (/^[a-z0-9]{3,8}\/[^\s/]+$/i.test(params.identifier)) {
+    else if (SET_NUMBER.test(params.identifier)) {
       const [setCode, collectorNumber] = params.identifier.split("/");
       const languagePath = params.lang && params.lang !== 'en' ? `/${encodeURIComponent(params.lang)}` : '';
       url = new URL(`${this.baseUrl}/cards/${setCode}/${encodeURIComponent(collectorNumber)}${languagePath}`);
@@ -736,6 +797,7 @@ export class ScryfallClient {
    */
   destroy(): void {
     this.inFlightCardLookups.clear();
+    this.inFlightCollections.clear();
     this.inFlightSearchPages.clear();
     this.inFlightSets.clear();
 

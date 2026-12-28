@@ -10,6 +10,9 @@ const colorNames = new Map([
 export function generateExplanation(mappings: ConceptMapping[]): string {
   return clauses(mappings).map(group => {
     const { operator, comparison, source } = group[0];
+    if (group.some(m => m.operator === 'kw') && group.some(m => m.operator === 'o')) {
+      return group.map(m => (m.operator === 'kw' ? 'with ' : 'mentioning ') + m.value).join(' or ');
+    }
     const values = group.map(m => {
       const value = operator === 'c'
         ? [...m.value].map(c => colorNames.get(c) ?? c).join(' and ')
@@ -24,6 +27,7 @@ export function generateExplanation(mappings: ConceptMapping[]): string {
       case 'usd': case 'eur': case 'tix':
         return (source === 'inferred' ? 'estimated threshold, ' : '') + 'priced ' + comparison + formatPriceAmount(values, operator);
       case 'cmc': case 'pow': case 'tou': return operator + ' ' + comparison + values;
+      case 'kw': return group[0].negation ? 'without ' + group[0].value : 'with ' + values;
       case 'function': case 'o': return group[0].negation ? 'without ' + group[0].value : 'with ' + values + ' effects';
       default: return operator + ' ' + values;
     }

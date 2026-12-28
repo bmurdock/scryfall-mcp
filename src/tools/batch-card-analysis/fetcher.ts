@@ -1,4 +1,5 @@
-import { ScryfallClient, type CardLookupParams } from '../../services/scryfall-client.js';
+import { ScryfallClient } from '../../services/scryfall-client.js';
+import { resolveCardName, type CardCacheType } from '../../services/card-lookup.js';
 import { RateLimitError, ScryfallAPIError, ValidationError } from '../../types/mcp-types.js';
 import { ScryfallCard } from '../../types/scryfall-api.js';
 import { currentRequestSignal, withRequestSignal } from '../../services/request-context.js';
@@ -10,14 +11,20 @@ const DEFAULT_CONCURRENCY = 4;
 
 interface FetchCardsMapOptions {
   concurrency?: number;
-  skipNotFound?: boolean;
   match?: 'fuzzy' | 'exact';
   fallbackToFuzzy?: boolean;
+  cacheType?: CardCacheType;
 }
 
 export interface FuzzyCardResolution {
   requestedName: string;
   resolvedName: string;
+}
+
+export function formatFuzzyResolutions(resolutions: FuzzyCardResolution[]): string {
+  if (!resolutions.length) return '';
+  const lines = resolutions.map(({ requestedName, resolvedName }) => '• ' + requestedName + ' -> ' + resolvedName);
+  return 'ℹ️ **Fuzzy name resolutions:**\n' + lines.join('\n') + '\n\n';
 }
 
 export interface FetchCardsMapResult {
@@ -46,36 +53,51 @@ export async function fetchCardMapWithDiagnostics(
   const caller = currentRequestSignal();
   const batch = new AbortController();
   const signal = caller ? AbortSignal.any([caller, batch.signal]) : batch.signal;
-  // Release just this batch's consumers. Other callers can still need a queued lookup.
-  const lookup = (params: CardLookupParams) =>
-    withRequestSignal(signal, () => scryfallClient.getCard(params));
   let rateLimitError: RateLimitError | undefined;
   let fatalError: unknown;
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const match = options.match ?? 'fuzzy';
+  const cacheType = options.cacheType ?? 'card_details';
+  const exactMisses = new Set<string>();
 
-  const resolveCard = async (identifier: string) => {
-    if (match !== 'exact') return lookup({ identifier });
+  // Beyond one worker group, request exact names in collections. IDs, set
+  // numbers and any unaccounted entries still go through individual lookups.
+  if (match === 'exact' && cardList.length > DEFAULT_CONCURRENCY && scryfallClient.getCardCollections) {
     try {
-      return await lookup({ identifier, match });
-    } catch (error) {
-      if (!options.fallbackToFuzzy || !(error instanceof ScryfallAPIError && error.status === 404)) {
-        throw error;
+      for await (const page of scryfallClient.getCardCollections(cardList, cacheType)) {
+        for (const [name, card] of page) {
+          if (card) cards.set(name, card);
+          else if (options.fallbackToFuzzy) exactMisses.add(name);
+          else notFound.push(name);
+        }
       }
-      const card = await lookup({ identifier });
-      fuzzyResolutions.push({ requestedName: identifier, resolvedName: card.name });
-      return card;
+    } catch (error) {
+      caller?.throwIfAborted();
+      if (error instanceof RateLimitError) rateLimitError = error;
+      else fatalError = error;
+      batch.abort();
     }
-  };
+  }
+  const remaining = cardList.filter(name => !cards.has(name) && !notFound.includes(name));
+  attempted = cardList.length - remaining.length;
 
-  const workerCount = Math.min(Math.max(1, concurrency), cardList.length);
+  // Release just this batch's consumers. Other callers can still need a queued lookup.
+  const resolveCard = (identifier: string) => withRequestSignal(signal, async () => {
+    if (match !== 'exact') return scryfallClient.getCard({ identifier });
+    const { card, fuzzy } = await resolveCardName(scryfallClient, identifier, cacheType,
+      { allowFuzzy: !!options.fallbackToFuzzy, exactMiss: exactMisses.has(identifier) });
+    if (fuzzy) fuzzyResolutions.push({ requestedName: identifier, resolvedName: card.name });
+    return card;
+  });
+
+  const workerCount = Math.min(Math.max(1, concurrency), remaining.length);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (!batch.signal.aborted && nextIndex < cardList.length) {
+    while (!batch.signal.aborted && nextIndex < remaining.length) {
       caller?.throwIfAborted();
       const currentIndex = nextIndex;
       nextIndex += 1;
       attempted += 1;
-      const cardName = cardList[currentIndex];
+      const cardName = remaining[currentIndex];
 
       try {
         const card = await resolveCard(cardName);
@@ -112,12 +134,12 @@ export async function fetchCardMapWithDiagnostics(
   };
 }
 
-export async function fetchCardMapWithConcurrency(
+export async function fetchBatchCards(
   scryfallClient: ScryfallClient,
   cardList: string[],
   options: FetchCardsMapOptions = {}
-): Promise<Map<string, ScryfallCard>> {
-  const result = await fetchCardMapWithDiagnostics(scryfallClient, cardList, options);
+) {
+  const result = await fetchCardMapWithDiagnostics(scryfallClient, uniqueInOrder(cardList), options);
 
   if (result.rateLimitError) {
     throw result.rateLimitError;
@@ -129,11 +151,11 @@ export async function fetchCardMapWithConcurrency(
 
   const { cards, notFound } = result;
 
-  if (notFound.length > 0 && !options.skipNotFound) {
+  if (notFound.length > 0) {
     throw new ValidationError(`Cards not found: ${notFound.join(', ')}`);
   }
 
-  return cards;
+  return { cards: cardList.map(name => cards.get(name)!), fuzzyResolutions: result.fuzzyResolutions };
 }
 
 export async function fetchCardsWithConcurrency(
@@ -141,11 +163,5 @@ export async function fetchCardsWithConcurrency(
   cardList: string[],
   concurrency = DEFAULT_CONCURRENCY
 ): Promise<ScryfallCard[]> {
-  const uniqueCardList = uniqueInOrder(cardList);
-  const cardMap = await fetchCardMapWithConcurrency(scryfallClient, uniqueCardList, { concurrency });
-
-  return cardList.flatMap(cardName => {
-    const card = cardMap.get(cardName);
-    return card ? [card] : [];
-  });
+  return (await fetchBatchCards(scryfallClient, cardList, { concurrency })).cards;
 }

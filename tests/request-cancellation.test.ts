@@ -34,7 +34,7 @@ describe('request cancellation', () => {
     const batch = new BatchCardAnalysisTool(client).execute({
       card_list: ['first', 'second', 'third', 'fourth'], analysis_type: 'prices',
     }).then(completed);
-    const other = shared ? client.getCard({ identifier: 'second' }).catch(error => error) : undefined;
+    const other = shared ? client.getCard({ identifier: 'second', match: 'exact' }, 'card_prices').catch(error => error) : undefined;
     try {
       await vi.advanceTimersByTimeAsync(1);
       expect(completed).toHaveBeenCalledWith(expect.objectContaining({

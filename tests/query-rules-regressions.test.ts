@@ -2,6 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { QueryRulesTool } from '../src/tools/query-rules.js';
 
 describe('QueryRulesTool regressions', () => {
+  it.each(['601.2', '704.5', '601.2f', '702.2', '704'])(
+    'puts the numbered definition before references to %s', async query => {
+      const { content } = await new QueryRulesTool().execute({ query, context_lines: 1 });
+      const hits = content[0].text.split('\n').filter(line => line.startsWith('>>> '));
+      expect(hits[0].split(' ')[1].replace(/\.$/, '')).toBe(query);
+      expect(hits.length).toBeLessThanOrEqual(10);
+      const lineNumbers = content[0].text.match(/Line \d+:/g);
+      expect(new Set(lineNumbers).size).toBe(hits.length);
+      expect(content[0].text.split('\n')[2]).toContain('Section ' + query.split('.')[0]);
+    }
+  );
+
+  it('respects the section filter even for an exact rule number', async () => {
+    const { content } = await new QueryRulesTool().execute({
+      query: '601.2', section: '115', exact_match: true,
+    });
+    expect(content[0].text).toContain('>>> 115.1a');
+    expect(content[0].text).not.toContain('>>> 601.2.');
+  });
+
   it.each(['+1/+1 counter', '{T}'])(
     'matches punctuation-leading rule terms by default: %s',
     async query => {
