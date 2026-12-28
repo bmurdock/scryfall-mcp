@@ -190,6 +190,19 @@ describe("buildSynergyQueries", () => {
 });
 
 describe("FindSynergisticCardsTool", () => {
+  it("does not use a fuzzy match's colors to constrain an explicit theme", async () => {
+    const focus = makeCard({ name: "Treasure Mage", color_identity: ["U"] });
+    const red = createCard("maker", undefined, { color_identity: ["R"] });
+    const searchCards = vi.fn(async () => ({ data: [red] }));
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const args = { focus_card: "Treasure", synergy_type: "theme", limit: 1 };
+    const result = await tool.execute(args);
+    expect(searchCards).toHaveBeenCalledWith(expect.objectContaining({ query: 'o:"Treasure"' }));
+    expect(result.content[0].text).toContain(red.name);
+    const restricted = await tool.execute({ ...args, color_identity: "U" });
+    expect(restricted.content[0].text).not.toContain(red.name);
+  });
+
   it("searches the requested theme before a fuzzy card match can fill the limit", async () => {
     const focus = makeCard({ name: "Treasure Mage", type_line: "Creature — Human Wizard", color_identity: ["U"] });
     const searchCards = vi.fn(async ({ query }: { query: string }) => ({

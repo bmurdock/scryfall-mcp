@@ -16,6 +16,7 @@ The default `User-Agent` is `ScryfallMCPServer/<APP_VERSION>`, derived from `src
 
 - Enforces at least 100 ms between general API request starts, including when `RATE_LIMIT_MS` is configured below 100.
 - Enforces a 500 ms minimum interval for Scryfall's documented 2/sec endpoints: `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`.
+- Sends up to 75 uncached names per [collection request](https://scryfall.com/docs/api/cards/collection) as a JSON POST through the shared client. Returned names and face names identify matches. Only explicit misses can trigger a fuzzy fallback.
 - Records `429` responses, honors `Retry-After` when present, and delays later requests through the shared limiter.
 - Tracks repeated failures and uses a circuit-breaker path to avoid hammering an unhealthy upstream.
 - Treats direct bulk file downloads from Scryfall file origins separately from ordinary API traffic.
@@ -26,17 +27,17 @@ Current cache durations in code:
 
 - Card searches cache each upstream page for 30 minutes. Overlapping result windows share the same page and in-flight request when the final URL matches.
 - card details: 24 hours
-- card prices: 6 hours
+- Card prices have a six-hour lifetime across quotes, alternative targets, batch pricing and deck analysis. Detail and prompt output suppress older quotes. Exact and fuzzy lookups have distinct cache keys.
 - set-model data and normal refresh cadence: 1 week
 - Serialized set snapshots and their underlying fallback data remain available for up to 4 weeks, subject to cache capacity.
-- Bulk metadata is cached for 24 hours. In-memory card snapshots are retained for up to 48 hours after a successful build or revalidation, subject to cache capacity.
+- Bulk metadata is cached for 24 hours. Card snapshots in memory and on disk are available for up to 48 hours after a successful build or revalidation, subject to cache capacity.
 
 Important implementation notes:
 
 - bulk card data is discovered through the bulk endpoint, streamed from the direct download URI, and cached as a serialized snapshot
 - set filtering is derived from one canonical cached `/sets` dataset
 - when a scheduled set or bulk refresh fails, reads can serve an available stale snapshot and retry after 5 minutes
-- in-process cache retention is bounded; a complete bulk MCP resource response still occupies memory while it is returned
+- MCP clients follow revision-specific pages of up to 250 cards or 512 KiB of serialized card data, whichever limit comes first
 - oversized bulk snapshots are streamed through disk and retained on disk for warm reads when the serialized payload is too large for the configured in-memory cache
 
 ### Bulk Data

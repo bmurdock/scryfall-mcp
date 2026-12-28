@@ -5,7 +5,7 @@ import { FormatConcept } from '../types.js';
 const formats = new RegExp('\\b(?:(?:standard|historic)[ -]+brawl|edh|timeless|' + QUERY_FORMATS.join('|') + ')\\b', 'gi');
 
 export class FormatPatternEngine {
-  extract(text: string): FormatConcept[] {
+  extract(text: string, matched?: Set<string>): FormatConcept[] {
     const concepts: FormatConcept[] = [];
     let previousEnd = 0;
     let connector: string | undefined;
@@ -13,7 +13,10 @@ export class FormatPatternEngine {
       const token = match[0].replace(/[ -]/g, '');
       const name = token === 'historicbrawl' ? 'brawl' : token === 'edh' ? 'commander' : token;
       const between = text.slice(previousEnd, match.index);
-      const negation = /\b(?:not|except|excluding|non[- ]|not legal in)\s*$/i.test(between);
+      const negative = between.match(/\b(?:no|not|except|excluding|without|non[- ]|not legal in)\s*$/i)?.[0] ?? '';
+      const negation = !!negative;
+      matched?.add(negative + match[0]);
+      if (previousEnd && between.trim() === 'or') matched?.add('or ' + match[0]);
       previousEnd = match.index + match[0].length;
       if (concepts.some(c => c.name === name && c.negation === negation)) continue;
       if (concepts.length) {

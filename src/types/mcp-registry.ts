@@ -18,6 +18,8 @@ export interface ToolContract extends ToolDefinition {
 
 export interface ResourceContract extends ResourceDefinition {
   getData(): Promise<string>;
+  uriTemplate?: string;
+  getPage?(uri: string): Promise<string>;
   destroy?(): void | Promise<void>;
 }
 

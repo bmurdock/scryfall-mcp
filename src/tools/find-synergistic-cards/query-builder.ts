@@ -186,14 +186,23 @@ export function normalizeColorIdentity(value: string | undefined): string | unde
 }
 
 export function resolveColorIdentityConstraint(
-  requestedColorIdentity: string | undefined,
+  params: Pick<SynergyParams, 'focus_card' | 'synergy_type' | 'color_identity'>,
   focusCard: ScryfallCard | null
 ): string | undefined {
-  if (requestedColorIdentity !== undefined) {
-    return normalizeColorIdentity(requestedColorIdentity);
+  if (params.color_identity !== undefined) {
+    return normalizeColorIdentity(params.color_identity);
   }
 
   if (!focusCard?.color_identity) {
+    return undefined;
+  }
+
+  // A partial name can supply fallback ideas without defining the deck's colors.
+  const requested = params.focus_card.toLowerCase();
+  if (params.synergy_type === 'theme' && ![
+    focusCard.name, ...focusCard.name.split(' // '), focusCard.id,
+    `${focusCard.set}/${focusCard.collector_number}`,
+  ].some(name => name?.toLowerCase() === requested)) {
     return undefined;
   }
 
@@ -484,7 +493,7 @@ export function buildSynergyCandidates(
   };
   const effectiveParams = {
     ...params,
-    color_identity: resolveColorIdentityConstraint(params.color_identity, focusCard),
+    color_identity: resolveColorIdentityConstraint(params, focusCard),
   };
   const baseQuery = buildBaseQuery(effectiveParams);
 

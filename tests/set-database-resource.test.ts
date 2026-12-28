@@ -81,7 +81,7 @@ describe("SetDatabaseResource", () => {
         getSets: vi.fn().mockImplementation(async (filters?: { released_after?: string }) =>
           !filters?.released_after
             ? sets
-            : sets.filter((set) => Boolean(set.released_at && set.released_at >= filters.released_after!))
+            : sets.filter((set) => Boolean(set.released_at && set.released_at > filters.released_after!))
         ),
       } as never,
       cache

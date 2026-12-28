@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { access, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ScryfallClient } from '../services/scryfall-client.js';
@@ -8,11 +8,10 @@ import { BulkDataInfo, ScryfallCard } from '../types/scryfall-api.js';
 import { ScryfallAPIError } from '../types/mcp-types.js';
 import { mcpLogger } from '../services/logger.js';
 import { currentRequestSignal, shareRequest, withRequestSignal, type SharedRequest } from '../services/request-context.js';
-
-type BulkSnapshotMetadata = {
-  updatedAt: string;
-  totalCards: number;
-};
+import {
+  BULK_URI, expiredPage, indexCard, parseBulkPage, readBulkPage, readFullSnapshot,
+  type BulkIndex, type BulkSnapshot,
+} from './bulk-pages.js';
 
 type BulkBuildDiagnostics = {
   totalCards: number;
@@ -22,19 +21,12 @@ type BulkBuildDiagnostics = {
   oversizeReason?: string;
 };
 
-type DiskBulkSnapshot = {
-  updatedAt: string;
-  totalCards: number;
-  payloadBytes: number;
-  path: string;
-};
-
 const BULK_PAYLOAD_KEY = CacheService.createBulkKey('cards:serialized');
 const BULK_METADATA_KEY = CacheService.createBulkKey('cards:metadata');
 
 type SerializedSnapshotFile = {
   path: string;
-  totalCards: number;
+  index: BulkIndex;
   payloadBytes: number;
 };
 
@@ -45,9 +37,10 @@ export type BulkCardProjection = Pick<ScryfallCard, 'object' | 'id' | 'name'> &
  * MCP Resource for accessing bulk card database
  */
 export class CardDatabaseResource {
-  readonly uri = 'card-database://bulk';
+  readonly uri = BULK_URI;
+  readonly uriTemplate = BULK_URI + '/{snapshot}/{page}';
   readonly name = 'Card Database';
-  readonly description = 'Daily Scryfall Oracle card snapshot with a curated field projection';
+  readonly description = 'Daily Scryfall Oracle card snapshot with a curated field projection. Follow next_page while has_more is true. Restart at card-database://bulk if the snapshot changes.';
   readonly mimeType = 'application/json';
 
   private lastUpdateCheck = 0;
@@ -57,10 +50,10 @@ export class CardDatabaseResource {
   private readonly snapshotRetention = 2 * this.updateCheckInterval;
   private readonly refreshFailureRetryInterval = 5 * 60 * 1000; // 5 minutes
   private refreshFailure?: Error;
-  private readonly snapshotReads = new Map<string, SharedRequest<string>>();
-  private activeRead?: Promise<string>;
+  private readonly snapshotReads = new Map<string, SharedRequest<BulkSnapshot>>();
+  private activeRead?: Promise<BulkSnapshot>;
   private readonly lifecycle = new AbortController();
-  private diskSnapshot?: DiskBulkSnapshot;
+  private diskSnapshot?: BulkIndex & { path: string; expiresAt: number };
   private readonly diskCacheDir = join(tmpdir(), 'scryfall-mcp');
   private readonly diskSnapshotOwner = `${process.pid}-${randomUUID()}`;
   private lastBuildDiagnostics: BulkBuildDiagnostics = {
@@ -75,22 +68,36 @@ export class CardDatabaseResource {
     private readonly cache: CacheService
   ) {}
 
-  /**
-   * Gets the bulk card data, checking for updates if needed
-   */
+  /** In-process users can still consume the complete serialized projection. */
   async getData(): Promise<string> {
+    return this.withSnapshot(readFullSnapshot);
+  }
+
+  /** MCP clients always receive a bounded page, including on the root URI. */
+  async getPage(uri: string): Promise<string> {
+    const request = parseBulkPage(uri);
+    if (request.snapshotId) {
+      const current = this.diskSnapshot ?? this.cache.get<BulkIndex>(BULK_METADATA_KEY);
+      if (current?.snapshotId !== request.snapshotId) throw expiredPage();
+    }
+    return this.withSnapshot((snapshot, signal) => readBulkPage(snapshot, request, signal));
+  }
+
+  private async withSnapshot<T>(consume: (snapshot: BulkSnapshot, signal: AbortSignal) => Promise<T>): Promise<T> {
     const callerSignal = currentRequestSignal();
     const signal = callerSignal
       ? AbortSignal.any([callerSignal, this.lifecycle.signal])
       : this.lifecycle.signal;
     // One producer owns the metadata deadline, rebuild and failure backoff.
     // Cancelling a reader only stops that producer when no readers remain.
-    return withRequestSignal(signal, () =>
-      shareRequest(this.snapshotReads, BULK_PAYLOAD_KEY, () => this.startSnapshotRead())
-    );
+    return withRequestSignal(signal, async () => {
+      const snapshot = await shareRequest(this.snapshotReads, BULK_PAYLOAD_KEY, () => this.startSnapshotRead());
+      signal.throwIfAborted();
+      return consume(snapshot, signal);
+    });
   }
 
-  private async startSnapshotRead(): Promise<string> {
+  private async startSnapshotRead(): Promise<BulkSnapshot> {
     // The last cancellation releases the shared entry before file cleanup ends.
     if (this.activeRead) {
       await this.activeRead.catch(() => undefined);
@@ -104,20 +111,21 @@ export class CardDatabaseResource {
     }
   }
 
-  private async readSnapshot(): Promise<string> {
+  private async readSnapshot(): Promise<BulkSnapshot> {
     try {
       const bulkInfo = await this.getBulkInfoIfUpdateCheckDue();
       const cachedPayload = this.cache.getWithStats<string>(BULK_PAYLOAD_KEY);
-      const cachedMetadata = this.cache.get<BulkSnapshotMetadata>(BULK_METADATA_KEY);
+      const cachedMetadata = this.cache.get<BulkIndex>(BULK_METADATA_KEY);
+      const memorySnapshot = cachedPayload && cachedMetadata ? { ...cachedMetadata, payload: cachedPayload } : undefined;
       const diskPayload = await this.getDiskSnapshotIfCurrent(bulkInfo);
       currentRequestSignal()?.throwIfAborted();
-      if (cachedPayload && (!bulkInfo || cachedMetadata?.updatedAt === bulkInfo.updated_at)) {
+      if (memorySnapshot && (!bulkInfo || memorySnapshot.updatedAt === bulkInfo.updated_at)) {
         if (bulkInfo) {
           // Only a successful upstream check renews the fallback's lifetime.
           this.cache.updateTTL(BULK_PAYLOAD_KEY, this.snapshotRetention);
           this.cache.updateTTL(BULK_METADATA_KEY, this.snapshotRetention);
         }
-        return cachedPayload;
+        return memorySnapshot;
       }
 
       if (diskPayload) {
@@ -136,12 +144,12 @@ export class CardDatabaseResource {
         // failed refresh for the full metadata-check interval.
         this.nextUpdateCheckAt = Date.now() + this.refreshFailureRetryInterval;
         this.refreshFailure = error instanceof Error ? error : new Error('Bulk refresh failed');
-        if (cachedPayload) {
+        if (memorySnapshot) {
           mcpLogger.warn(
             { operation: 'bulk_snapshot_refresh', error },
             'Serving stale bulk snapshot after refresh failure'
           );
-          return cachedPayload;
+          return memorySnapshot;
         }
 
         const staleDiskPayload = await this.getDiskSnapshotIfCurrent();
@@ -214,15 +222,16 @@ export class CardDatabaseResource {
   /**
    * Downloads fresh bulk card data and stores the serialized resource snapshot.
    */
-  private async rebuildSerializedSnapshot(knownBulkInfo?: BulkDataInfo): Promise<string> {
+  private async rebuildSerializedSnapshot(knownBulkInfo?: BulkDataInfo): Promise<BulkSnapshot> {
     const oracleCards = knownBulkInfo ?? await this.getOracleCardsBulkInfo();
     currentRequestSignal()?.throwIfAborted();
     const snapshotFile = await this.writeSerializedSnapshotFile(oracleCards);
     try {
-      const payload = await readFile(snapshotFile.path, { encoding: 'utf-8', signal: currentRequestSignal() });
       currentRequestSignal()?.throwIfAborted();
-      const { totalCards, payloadBytes } = snapshotFile;
-      const maxMemoryBytes = this.cache.getStats().maxMemoryBytes;
+      const { index, payloadBytes } = snapshotFile;
+      const { totalCards } = index;
+      const { maxMemoryBytes, maxSize } = this.cache.getStats();
+      const indexBytes = 256 + index.pages.length * 128;
 
       this.lastBuildDiagnostics = {
         totalCards,
@@ -231,8 +240,9 @@ export class CardDatabaseResource {
         cached: false,
       };
 
-      if (payloadBytes > maxMemoryBytes) {
-        const oversizeReason = `Payload size ${payloadBytes} bytes exceeds cache memory limit ${maxMemoryBytes} bytes`;
+      if (payloadBytes + indexBytes > maxMemoryBytes || maxSize < 2) {
+        const oversizeReason = maxSize < 2 ? 'Snapshot and page index require two cache entries' :
+          'Payload and index size ' + (payloadBytes + indexBytes) + ' bytes exceeds cache memory limit ' + maxMemoryBytes + ' bytes';
         this.lastBuildDiagnostics = {
           ...this.lastBuildDiagnostics,
           oversizeReason,
@@ -246,23 +256,20 @@ export class CardDatabaseResource {
           },
           'Bulk snapshot exceeds in-memory cache limit'
         );
-        await this.retainDiskSnapshot(snapshotFile.path, oracleCards.updated_at, totalCards, payloadBytes);
-        this.cache.delete(BULK_PAYLOAD_KEY);
-      } else {
-        this.cache.set(BULK_PAYLOAD_KEY, payload, this.snapshotRetention, { sizeBytes: payloadBytes });
         await this.clearDiskSnapshot();
-        this.lastBuildDiagnostics = {
-          ...this.lastBuildDiagnostics,
-          cached: this.cache.get<string>(BULK_PAYLOAD_KEY) === payload,
-        };
+        this.diskSnapshot = { ...index, path: snapshotFile.path, expiresAt: Date.now() + this.snapshotRetention };
+        this.cache.delete(BULK_PAYLOAD_KEY);
+        this.cache.delete(BULK_METADATA_KEY);
+        return this.diskSnapshot;
       }
 
-      this.cache.set(BULK_METADATA_KEY, {
-        updatedAt: oracleCards.updated_at,
-        totalCards,
-      }, this.snapshotRetention);
-
-      return payload;
+      const payload = await readFile(snapshotFile.path, { encoding: 'utf-8', signal: currentRequestSignal() });
+      currentRequestSignal()?.throwIfAborted();
+      this.cache.set(BULK_PAYLOAD_KEY, payload, this.snapshotRetention, { sizeBytes: payloadBytes });
+      this.cache.set(BULK_METADATA_KEY, index, this.snapshotRetention, { sizeBytes: indexBytes });
+      await this.clearDiskSnapshot();
+      this.lastBuildDiagnostics.cached = this.cache.get<string>(BULK_PAYLOAD_KEY) === payload;
+      return { ...index, payload };
     } finally {
       if (this.diskSnapshot?.path !== snapshotFile.path) {
         await this.deleteFile(snapshotFile.path);
@@ -272,23 +279,25 @@ export class CardDatabaseResource {
 
   private async writeSerializedSnapshotFile(oracleCards: BulkDataInfo): Promise<SerializedSnapshotFile> {
     await mkdir(this.diskCacheDir, { recursive: true });
-    const safeUpdatedAt = oracleCards.updated_at.replace(/[^a-zA-Z0-9.-]/g, '-');
-    const finalPath = join(
-      this.diskCacheDir,
-      `oracle-cards-${safeUpdatedAt}-${this.diskSnapshotOwner}.json`
-    );
-    const tempPath = join(
-      this.diskCacheDir,
-      `oracle-cards-${safeUpdatedAt}-${this.diskSnapshotOwner}-${Date.now()}.tmp`
-    );
-    const handle = await open(tempPath, 'w');
-    let totalCards = 0;
+    if (!oracleCards.updated_at || oracleCards.updated_at.length > 128) throw new Error('Invalid bulk update timestamp');
+    const index: BulkIndex = { snapshotId: randomUUID(), updatedAt: oracleCards.updated_at, totalCards: 0, pages: [] };
+    const stem = join(this.diskCacheDir, 'oracle-cards-' + this.diskSnapshotOwner + '-' + index.snapshotId);
+    const finalPath = stem + '.json';
+    const tempPath = stem + '.tmp';
+    const handle = await open(tempPath, 'wx');
     let payloadChars = 0;
-    let hasItems = false;
+    let fileBytes = 0;
 
     const writePart = async (part: string): Promise<void> => {
-      currentRequestSignal()?.throwIfAborted();
-      await handle.write(part, null, 'utf-8');
+      const buffer = Buffer.from(part);
+      let offset = 0;
+      while (offset < buffer.length) {
+        currentRequestSignal()?.throwIfAborted();
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset);
+        if (!bytesWritten) throw new Error('Incomplete bulk snapshot write');
+        offset += bytesWritten;
+      }
+      fileBytes += buffer.length;
       payloadChars += part.length;
     };
 
@@ -299,12 +308,12 @@ export class CardDatabaseResource {
 
       for await (const card of this.scryfallClient.streamBulkData(oracleCards.download_uri)) {
         const serializedCard = JSON.stringify(this.filterCardFields(card));
-        await writePart(`${hasItems ? ',' : ''}${serializedCard}`);
-        hasItems = true;
-        totalCards++;
+        const separator = index.totalCards ? ',' : '';
+        indexCard(index, fileBytes + separator.length, payloadChars + separator.length, serializedCard);
+        await writePart(separator + serializedCard);
       }
 
-      await writePart(`],"total_cards":${totalCards}}`);
+      await writePart('],"total_cards":' + index.totalCards + '}');
       await handle.close();
       currentRequestSignal()?.throwIfAborted();
       await rename(tempPath, finalPath);
@@ -316,22 +325,29 @@ export class CardDatabaseResource {
 
     return {
       path: finalPath,
-      totalCards,
+      index,
       payloadBytes: payloadChars * 2,
     };
   }
 
-  private async getDiskSnapshotIfCurrent(bulkInfo?: BulkDataInfo): Promise<string | undefined> {
+  private async getDiskSnapshotIfCurrent(bulkInfo?: BulkDataInfo) {
     if (!this.diskSnapshot) {
       return undefined;
     }
 
+    if (Date.now() >= this.diskSnapshot.expiresAt) {
+      await this.clearDiskSnapshot();
+      return undefined;
+    }
     if (bulkInfo && this.diskSnapshot.updatedAt !== bulkInfo.updated_at) {
       return undefined;
     }
 
     try {
-      return await readFile(this.diskSnapshot.path, { encoding: 'utf-8', signal: currentRequestSignal() });
+      await access(this.diskSnapshot.path);
+      currentRequestSignal()?.throwIfAborted();
+      if (bulkInfo) this.diskSnapshot.expiresAt = Date.now() + this.snapshotRetention;
+      return this.diskSnapshot;
     } catch (error) {
       currentRequestSignal()?.throwIfAborted();
       mcpLogger.warn(
@@ -343,18 +359,8 @@ export class CardDatabaseResource {
     }
   }
 
-  private async retainDiskSnapshot(
-    path: string,
-    updatedAt: string,
-    totalCards: number,
-    payloadBytes: number
-  ): Promise<void> {
-    await this.clearDiskSnapshot(path);
-    this.diskSnapshot = { updatedAt, totalCards, payloadBytes, path };
-  }
-
-  private async clearDiskSnapshot(exceptPath?: string): Promise<void> {
-    if (!this.diskSnapshot || this.diskSnapshot.path === exceptPath) {
+  private async clearDiskSnapshot(): Promise<void> {
+    if (!this.diskSnapshot) {
       return;
     }
 
@@ -473,7 +479,7 @@ export class CardDatabaseResource {
     await this.clearDiskSnapshot();
     this.lastUpdateCheck = 0;
     this.nextUpdateCheckAt = 0;
-    await this.getData(); // This will trigger a fresh download
+    await this.withSnapshot(async () => undefined);
   }
 
   async destroy(): Promise<void> {

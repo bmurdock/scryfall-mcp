@@ -42,13 +42,15 @@ export function formatManaBaseResponse(
   }
   response += '\n';
 
-  appendRecommendationGroup(response, recommendations.basics, '🏔️ **Basic Lands:**');
   response = appendRecommendationGroup(response, recommendations.basics, '🏔️ **Basic Lands:**', false);
   response = appendRecommendationGroup(response, recommendations.duals, '🌈 **Dual Lands:**', true);
   response = appendRecommendationGroup(response, recommendations.utility, '🛠️ **Utility Lands:**', true);
   response = appendRecommendationGroup(response, recommendations.budget_alternatives, '💰 **Budget Alternatives:**', true);
 
   response += `💡 **Additional Tips:**\n`;
+  const formatFilter = params.format ? ` f:${params.format}` : '';
+  const landQuery = `t:land ci<=${params.color_requirements.toLowerCase()}${formatFilter}`;
+  response += `• These counts and cycles are estimates. Check individual lands with search_cards using \`${landQuery}\`.\n`;
 
   if (params.strategy === 'aggro') {
     response += `• Prioritize lands that enter untapped\n`;
@@ -63,7 +65,7 @@ export function formatManaBaseResponse(
 
   if (params.color_requirements.length > 2) {
     response += `• Three+ color decks need excellent mana fixing\n`;
-    response += `• Consider green ramp spells for color fixing\n`;
+    if (params.color_requirements.includes('G')) response += `• Consider green ramp spells for color fixing\n`;
   }
 
   return response;
@@ -84,9 +86,6 @@ function appendRecommendationGroup(
     response += `• ${recommendation.count}x ${recommendation.name}\n`;
     if (includeReasoning) {
       response += `  💡 *${recommendation.reason}*\n`;
-      if (recommendation.example) {
-        response += `  📝 Example: ${recommendation.example}\n`;
-      }
     }
   }
   response += '\n';

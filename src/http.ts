@@ -95,6 +95,9 @@ export function resolveHttpServerConfig(
   if (!isLoopbackHost(config.host) && !config.trustProxyTls) {
     throw new Error("HTTP_TRUST_PROXY_TLS=true is required when HTTP_HOST is not loopback");
   }
+  if (config.trustProxyTls && !config.authToken) {
+    throw new Error("HTTP_AUTH_TOKEN is required when HTTP_TRUST_PROXY_TLS=true");
+  }
 
   return config;
 }
@@ -255,16 +258,6 @@ async function handleMcpRequest(
   sessionTransports: Map<string, SessionTransportRecord>,
   pendingSessions: { value: number }
 ): Promise<void> {
-  if (!isOriginAllowed(req.headers.origin, config.allowedOrigins)) {
-    sendJsonRpcError(res, 403, "Forbidden: Origin is not allowed for this MCP endpoint");
-    return;
-  }
-
-  if (!isAuthorized(req, config.authToken)) {
-    sendJsonRpcError(res, 401, "Unauthorized", { "WWW-Authenticate": "Bearer" });
-    return;
-  }
-
   if (req.method === "POST") {
     let parsedBody: unknown;
 
@@ -369,20 +362,35 @@ export function createHttpAppServer(overrides: CreateHttpServerOverrides = {}): 
   const server = createNodeHttpServer(async (req, res) => {
     try {
       let url: URL;
+      let host: string;
       try {
         // Validate the supplied authority, but never use it as the routing base.
-        if (req.headers.host) new URL(`http://${req.headers.host}`);
+        host = req.headers.host ? new URL("http://" + req.headers.host).hostname : "";
         url = new URL(req.url ?? "/", "http://localhost");
       } catch {
         sendJsonRpcError(res, 400, "Bad Request: Invalid URL or Host");
         return;
       }
-      if (url.pathname === config.healthPath) {
+      if (url.pathname === config.healthPath || url.pathname === config.mcpPath) {
+        // A local tunnel can reach loopback. Treat proxy headers only as a
+        // reason to restrict access, never as evidence of TLS or identity.
+        const forwarded = Object.keys(req.headers).some(key => key === "forwarded" || key.startsWith("x-forwarded-"));
+        if ((forwarded || !isLoopbackHost(host) || !isLoopbackHost(url.hostname)) &&
+            !(config.authToken && config.trustProxyTls)) {
+          sendJsonRpcError(res, 403, "Forbidden: Forwarded requests require an authenticated HTTPS gateway");
+          return;
+        }
+        if (!isOriginAllowed(req.headers.origin, config.allowedOrigins)) {
+          sendJsonRpcError(res, 403, "Forbidden: Origin is not allowed for this MCP endpoint");
+          return;
+        }
         if (!isAuthorized(req, config.authToken)) {
           sendJsonRpcError(res, 401, "Unauthorized", { "WWW-Authenticate": "Bearer" });
           return;
         }
+      }
 
+      if (url.pathname === config.healthPath) {
         const health = await appServer.healthCheck();
         res.writeHead(health.status === "healthy" ? 200 : 503, { "Content-Type": "application/json" });
         res.end(JSON.stringify(health));

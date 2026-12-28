@@ -62,7 +62,7 @@ export class PricePatternEngine {
   /**
    * Extract price concepts from natural language text
    */
-  extract(text: string): PriceConcept[] {
+  extract(text: string, matched?: Set<string>): PriceConcept[] {
     const concepts: PriceConcept[] = [];
     const defaults: PriceConcept[] = [];
     const explicit: { start: number; end: number }[] = [];
@@ -118,6 +118,8 @@ export class PricePatternEngine {
           concept.condition = this.detectCondition(text, match.index || 0);
         }
         
+        // A budget match may span unrelated filters between the cue and the amount.
+        matched?.add(pattern.type === 'budget_amount' ? match[1] : match[0]);
         (pattern.type.endsWith('_general') ? defaults : concepts).push(concept);
       }
     }

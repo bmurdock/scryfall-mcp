@@ -3,6 +3,7 @@ import { ConceptExtractor } from '../src/natural-language/concept-extractor.js';
 import { NaturalLanguageParser } from '../src/natural-language/parser.js';
 import { QueryBuilderEngine } from '../src/natural-language/query-builder.js';
 import { BuildScryfallQueryTool } from '../src/tools/build-scryfall-query.js';
+import { validateScryfallQuery } from '../src/utils/query-validator.js';
 
 function build(input: string, format?: string) {
   const builder = new QueryBuilderEngine(new ConceptExtractor(), { searchCards: vi.fn() } as never);
@@ -29,7 +30,7 @@ describe('independent query clauses', () => {
 
   it.each([
     ['power 3 and under in Modern', 'f:modern pow<=3'],
-    ['toughness 4 and under with flying', 'o:flying tou<=4'],
+    ['toughness 4 and under with flying', 'kw:flying tou<=4'],
     ['mana value 2 and under and power 4', 'cmc<=2 pow=4'],
     ['power 3 and under $5', 'usd<5 pow=3'],
     ['power at least 2 and under 5', 'pow>=2 pow<5'],
@@ -112,18 +113,25 @@ describe('independent query clauses', () => {
     expect(result.alternatives[0].query).toBe(result.query + ' (t:creature OR t:artifact)');
   });
 
-  it('keeps individual Oracle choices together in queries, explanations and suggestions', async () => {
+  it('keeps individual keyword choices together in queries, explanations and suggestions', async () => {
     const result = await build('creatures with flying or trample and double strike or cycling');
-    const terms = '(o:"flying" OR o:"trample") (o:"double strike" OR o:"cycling")';
+    const terms = '(kw:"flying" OR kw:"trample") (kw:"double strike" OR kw:"cycling")';
     expect(result.query).toBe('t:creature ' + terms);
-    expect(result.explanation).toContain('with flying or trample effects and with double strike or cycling effects');
+    expect(result.explanation).toContain('with flying or trample and with double strike or cycling');
     for (const alternative of result.alternatives) expect(alternative.query).toContain(terms);
   });
 
+  it('distinguishes having a keyword from mentioning text without losing the OR', async () => {
+    const result = await build('creatures with flying or enters the battlefield');
+    expect(result.query).toBe('t:creature (kw:"flying" OR o:"enters the battlefield")');
+    expect(validateScryfallQuery(result.query).warnings).toEqual([]);
+    expect(validateScryfallQuery('keyword:flying -kw:reach').warnings).toEqual([]);
+  });
+
   it('negates both choices under without and preserves viable choices under exclusions', async () => {
-    expect((await build('creatures without flying or trample')).query).toBe('t:creature -o:"flying" -o:"trample"');
+    expect((await build('creatures without flying or trample')).query).toBe('t:creature -kw:"flying" -kw:"trample"');
     expect((await build('creatures with flying or trample but not flying')).query)
-      .toBe('t:creature o:"trample" -o:"flying"');
+      .toBe('t:creature kw:"trample" -kw:"flying"');
   });
 });
 

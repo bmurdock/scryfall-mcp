@@ -160,6 +160,7 @@ export class QueryRulesTool {
       section: string;
     }> = [];
     let totalMatches = 0;
+    const ruleNumber = /^(\d{3}(?:\.\d+[a-z]?)?)\.?$/i.exec(params.query)?.[1].toLowerCase();
 
     // Create search pattern
     let matches: (line: string) => boolean;
@@ -231,7 +232,10 @@ export class QueryRulesTool {
       // Check if line matches search pattern
       if (matches(line)) {
         totalMatches++;
-        if (results.length >= 10) {
+        // References can fill the entire window before the rule itself appears.
+        const definition = ruleNumber && currentRegion === 'Rules' &&
+          line.match(/^(\d{3}(?:\.\d+[a-z]?)?)\.?\s/i)?.[1].toLowerCase() === ruleNumber;
+        if (!definition && results.length >= 10) {
           continue;
         }
 
@@ -250,12 +254,18 @@ export class QueryRulesTool {
           }
         }
 
-        results.push({
+        const hit = {
           lineNumber: i + 1,
           line: line,
           context: context,
           section: currentRegion === 'Rules' ? currentRuleSection || currentChapter : currentRegion
-        });
+        };
+        if (definition) {
+          results.unshift(hit);
+          if (results.length > 10) results.pop();
+        } else {
+          results.push(hit);
+        }
       }
     }
 

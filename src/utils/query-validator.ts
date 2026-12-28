@@ -42,7 +42,7 @@ const KNOWN_OPERATORS = new Set([
   // Color/Mana
   'c', 'color', 'id', 'identity', 'm', 'mana', 'mv', 'manavalue', 'cmc', 'produces', 'devotion',
   // Text
-  'name', 'n', 'oracle', 'o', 'flavor', 'ft',
+  'name', 'n', 'oracle', 'o', 'keyword', 'kw', 'flavor', 'ft',
   // Types
   'type', 't', 'subtype', 'supertype',
   // Stats

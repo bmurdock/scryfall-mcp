@@ -7,6 +7,7 @@
  */
 
 import { ColorConcept } from '../types.js';
+import { ValidationError } from '../../types/mcp-types.js';
 
 /**
  * Engine for extracting color concepts from natural language
@@ -70,20 +71,27 @@ export class ColorPatternEngine {
   /**
    * Extract color concepts from natural language text
    */
-  extract(text: string): ColorConcept[] {
+  extract(text: string, matched?: Set<string>): ColorConcept[] {
     const concepts: ColorConcept[] = [];
     const alternatives: ColorConcept[] = [];
-    const colorWord = '(?:red|blue|white|black|green|multicolor(?:ed)?|colorless)';
+    const colorWord = '(?:(?:mono[- ])?(?:red|blue|white|black|green)|multicolor(?:ed)?|colorless)';
+    const exclusion = /\b(?:non[- ]|(?:not|no|without|excluding)\s+)$/i;
     const lowerText = text.toLowerCase().replace(
       new RegExp(`\\b${colorWord}(?:\\s+or\\s+${colorWord})+\\b`, 'g'),
       (phrase, index: number) => {
+        const choices = phrase.split(/\s+or\s+/).map((color: string) => this.patterns.get(color)!);
+        const exact = !!choices[0].exact;
+        if (choices.some(choice => !!choice.exact !== exact)) {
+          throw new ValidationError('Use consistent mono-color alternatives or express the color choices with search_cards.');
+        }
+        const prefix = text.slice(0, index).match(exclusion)?.[0] ?? '';
+        matched?.add(prefix + phrase);
         alternatives.push({
-          colors: [...new Set<string>(phrase.split(/\s+or\s+/).map((color: string) => {
-            const concept = this.patterns.get(color)!;
+          colors: [...new Set<string>(choices.map(concept => {
             return concept.multicolor ? 'm' : concept.colorless ? 'c' : concept.colors[0];
           }))],
-          negation: /\b(?:non[- ]|not\s+|without\s+)$/i.test(text.slice(0, index)),
-          anyOf: true, exact: false, inclusive: false, exclusive: false,
+          negation: !!prefix,
+          anyOf: true, exact, inclusive: false, exclusive: false,
           multicolor: false, colorless: false, confidence: 0.95,
         });
         return ' ';
@@ -99,9 +107,11 @@ export class ColorPatternEngine {
         if (/^(?:red|blue|white|black|green)$/.test(pattern) && /\bmono[- ]$/.test(prefix)) {
           continue;
         }
+        const negative = prefix.match(exclusion)?.[0] ?? '';
+        matched?.add(negative + pattern);
         concepts.push({
           colors: concept.colors || [],
-          negation: /\b(?:non[- ]|not\s+|without\s+)$/.test(prefix),
+          negation: !!negative,
           exact: concept.exact || false,
           inclusive: this.detectInclusive(prefix),
           exclusive: this.detectExclusive(prefix),
@@ -168,6 +178,11 @@ export class ColorPatternEngine {
     if (a.negation || b.negation) {
       return a.negation === b.negation && a.colors.join('') === b.colors.join('') &&
         a.multicolor === b.multicolor && a.colorless === b.colorless;
+    }
+    if (a.colors.length && b.colors.length &&
+        ((a.exact && a.colors.length === 1 && b.colors.some(color => color !== a.colors[0])) ||
+         (b.exact && b.colors.length === 1 && a.colors.some(color => color !== b.colors[0])))) {
+      throw new ValidationError('Conflicting mono-color filters. Join alternatives with “or” or use search_cards.');
     }
     // Can merge if they have overlapping colors or compatible flags
     const hasOverlap = a.colors.some(color => b.colors.includes(color));

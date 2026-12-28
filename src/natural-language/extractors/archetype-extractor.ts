@@ -145,12 +145,15 @@ export class ArchetypePatternEngine {
   /**
    * Extract archetype concepts from natural language text
    */
-  extract(text: string): ArchetypeConcept[] {
+  extract(text: string, matched?: Set<string>): ArchetypeConcept[] {
     const concepts: ArchetypeConcept[] = [];
     const lowerText = text.toLowerCase();
     
     for (const [archetype, definition] of this.archetypeDefinitions) {
-      if (this.matchesArchetype(lowerText, archetype)) {
+      const terms = [archetype, ...this.getArchetypeSynonyms(archetype)]
+        .filter(term => containsWholePhrase(lowerText, term));
+      if (terms.length) {
+        for (const term of terms) matched?.add(term);
         concepts.push({
           name: archetype,
           constraints: definition.constraints,
@@ -160,18 +163,6 @@ export class ArchetypePatternEngine {
     }
     
     return concepts;
-  }
-  
-  /**
-   * Check if text matches an archetype pattern
-   */
-  private matchesArchetype(text: string, archetype: string): boolean {
-    // Direct mention
-    if (containsWholePhrase(text, archetype)) return true;
-    
-    // Synonym matching
-    const synonyms = this.getArchetypeSynonyms(archetype);
-    return synonyms.some(synonym => containsWholePhrase(text, synonym));
   }
   
   /**

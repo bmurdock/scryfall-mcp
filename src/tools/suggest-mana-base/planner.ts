@@ -35,7 +35,6 @@ function distributeCycleCounts(
         name: cycle.name,
         count,
         reason: cycle.reason,
-        example: cycle.example,
       });
       remaining -= count;
     }
@@ -172,7 +171,6 @@ export async function generateLandRecommendations(
           {
             name: 'Taplands',
             reason: 'Budget-friendly fixing',
-            example: 'Temple of Epiphany, Tranquil Cove',
           },
         ],
         dualCount
@@ -186,8 +184,7 @@ export async function generateLandRecommendations(
       if (budget === 'no_limit' || budget === 'expensive') {
         dualCycles.push({
           name: 'Original Dual Lands',
-          reason: 'Best fixing available',
-          example: `Tundra (${colors.includes('W') && colors.includes('U') ? 'W/U' : 'etc'})`,
+          reason: 'Untapped duals with basic land types',
         });
       }
     }
@@ -195,14 +192,12 @@ export async function generateLandRecommendations(
     if (format === 'modern' || format === 'legacy' || format === 'vintage') {
       dualCycles.push({
         name: 'Fetchlands',
-        reason: 'Perfect mana fixing',
-        example: 'Polluted Delta, Scalding Tarn',
+        reason: 'Can find lands with the right basic land types',
       });
 
       dualCycles.push({
         name: 'Shocklands',
         reason: 'Fetchable duals',
-        example: 'Steam Vents, Hallowed Fountain',
       });
     }
 
@@ -210,13 +205,11 @@ export async function generateLandRecommendations(
       dualCycles.push({
         name: 'Painlands',
         reason: 'Immediate access',
-        example: 'Shivan Reef, Adarkar Wastes',
       });
 
       dualCycles.push({
         name: 'Checklands',
         reason: 'Untapped mid-game',
-        example: 'Drowned Catacomb, Glacial Fortress',
       });
     }
 
@@ -229,7 +222,6 @@ export async function generateLandRecommendations(
       name: 'Utility Lands',
       count: utilityCount,
       reason: 'Additional value',
-      example: 'Ghost Quarter, Mutavault',
     });
   }
 

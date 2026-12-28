@@ -24,7 +24,7 @@ const MANA_BASE_FORMATS = ['standard', 'modern', 'legacy', 'vintage', 'commander
  */
 export class SuggestManaBaseTool {
   readonly name = 'suggest_mana_base';
-  readonly description = 'Suggest optimal mana base composition and land recommendations for a deck';
+  readonly description = 'Estimate land counts and fixing categories, with a Scryfall query to check individual candidates';
 
   readonly inputSchema = {
     type: 'object' as const,

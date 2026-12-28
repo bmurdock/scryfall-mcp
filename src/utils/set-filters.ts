@@ -24,11 +24,11 @@ export function filterSets(sets: ScryfallSet[], filters: SetFilters): ScryfallSe
       return false;
     }
 
-    if (filters.released_after && (!set.released_at || set.released_at < filters.released_after)) {
+    if (filters.released_after && (!set.released_at || set.released_at <= filters.released_after)) {
       return false;
     }
 
-    if (filters.released_before && (!set.released_at || set.released_at > filters.released_before)) {
+    if (filters.released_before && (!set.released_at || set.released_at >= filters.released_before)) {
       return false;
     }
 

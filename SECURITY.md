@@ -10,6 +10,10 @@ This project is intended to safely expose Scryfall-backed data and MTG helper wo
 - environment-variable handling
 - dependency hygiene
 
+## HTTP deployment
+
+Use the default HTTP listener only for direct local access. For remote access, follow the [authenticated gateway setup](README.md#chatgpt-app-development). A loopback address can still receive requests relayed by a tunnel. Authenticate callers at the edge and protect both the MCP and health endpoints. Forwarding headers can be absent or rewritten, so they cannot establish whether a request is trusted.
+
 ## Reporting
 
 Please do not include vulnerability details, reproduction steps, or proof-of-concept material in a public issue.

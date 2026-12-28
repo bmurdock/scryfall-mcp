@@ -1,6 +1,6 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateCardIdentifier } from '../utils/validators.js';
-import { formatCard } from '../utils/formatters.js';
+import { formatCard, formatPromptPrice } from '../utils/formatters.js';
 import { ScryfallAPIError, ValidationError, RateLimitError } from '../types/mcp-types.js';
 
 /**
@@ -33,7 +33,7 @@ export class AnalyzeCardPrompt {
   async generatePrompt(args: Record<string, string>): Promise<string> {
     try {
       const cardIdentifier = args.card_identifier;
-      const format = args.format || 'modern';
+      const format = args.format?.trim().toLowerCase() || 'modern';
       const analysisDepth = args.analysis_depth || 'detailed';
 
       if (!cardIdentifier) {
@@ -44,6 +44,9 @@ export class AnalyzeCardPrompt {
       validateCardIdentifier(cardIdentifier);
       const card = await this.scryfallClient.getCard({ identifier: cardIdentifier });
       const formattedCard = formatCard(card);
+      const legality = Object.hasOwn(card.legalities, format)
+        ? card.legalities[format as keyof typeof card.legalities] : 'unknown';
+      const playable = legality === 'legal' || legality === 'restricted';
 
       // Generate comprehensive analysis prompt
       const prompt = `# Magic: The Gathering Card Analysis
@@ -58,6 +61,7 @@ Please provide a comprehensive analysis of the following Magic: The Gathering ca
 ${formattedCard.power && formattedCard.toughness ? `**Power/Toughness:** ${formattedCard.power}/${formattedCard.toughness}` : ''}
 **Set:** ${formattedCard.set_name}
 **Rarity:** ${formattedCard.rarity}
+**${format[0].toUpperCase() + format.slice(1)} legality:** ${legality}
 
 ## Evidence Boundaries
 - Treat only the card details, legalities, and displayed price supplied by Scryfall as sourced facts.
@@ -70,14 +74,17 @@ ${formattedCard.power && formattedCard.toughness ? `**Power/Toughness:** ${forma
 Please analyze this card across the following dimensions:
 
 ### 1. Competitive Viability Assessment
-- Rate the card's power level in ${format} format (1-10 scale)
+${playable
+  ? `- Rate the card's power level in ${format} format (1-10 scale)`
+  : `- Explain the ${legality} status in ${format}. Do not recommend this card for play in that format. Discuss any strategy hypothetically.`}
+${legality === 'restricted' ? '- Respect the one-copy restriction in all deckbuilding advice.' : ''}
 - Identify key strengths and weaknesses
 - Compare to similar cards in the format
 - Assess mana efficiency and tempo impact
 
 ### 2. Format Legality and Strategic Positioning
 - Current legal formats: ${Object.entries(formattedCard.legalities).map(([fmt, status]) => `${fmt}: ${status}`).join(', ')}
-- Likely roles and archetypes in ${format}, clearly labeled as analysis
+${playable ? `- Likely roles and archetypes in ${format}, clearly labeled as analysis` : '- Identify legal substitutes if verifiable.'}
 - Relevant strengths and constraints implied by the card text
 
 ### 3. Synergy Analysis
@@ -93,7 +100,7 @@ Please analyze this card across the following dimensions:
 - Sideboard considerations (if applicable)
 
 ### 5. Price and Accessibility
-- Current market price: ${formattedCard.prices.usd ? `$${formattedCard.prices.usd}` : 'Not available'}
+- Scryfall price for this printing is ${formatPromptPrice(card)}
 - Budget considerations based only on the displayed price
 - Candidate alternatives, with a reminder that their current price and legality require verification
 

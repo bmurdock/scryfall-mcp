@@ -17,6 +17,58 @@ async function build(natural_query: string, options = {}, responses: (number | E
   return { text, query, alternates, searchCards, error: result.isError };
 }
 
+describe('player questions with mandatory qualifiers', () => {
+  it.each([
+    ['non-legendary creatures', 't:creature -t:legendary'],
+    ['no basic lands', 't:land -t:basic'],
+    ['blue creatures with no flying', 'c:u t:creature -kw:flying'],
+    ['blue creatures with hexproof', 'c:u t:creature kw:hexproof'],
+    ['no red or blue creatures', '-c:r -c:u t:creature'],
+    ['mono-red or mono-blue creatures', '(c=r OR c=u) t:creature'],
+    ['mono blue or mono green creatures', '(c=u OR c=g) t:creature'],
+    ['red creatures with mana value between 2 and 4', 'c:r t:creature cmc>=2 cmc<=4'],
+    ['creatures with mana value 2 to 4', 't:creature cmc>=2 cmc<=4'],
+    ['creatures with power >= 4', 't:creature pow>=4'],
+    ['creatures with power 4+', 't:creature pow>=4'],
+    ['blue creatures with mana value 2–4', 'c:u t:creature cmc>=2 cmc<=4'],
+    ['blue creatures that cost 3 or less mana', 'c:u t:creature cmc<=3'],
+    ["blue creatures that don't have flying", 'c:u t:creature -kw:flying'],
+    ['creatures with toughness 2-4', 't:creature tou>=2 tou<=4'],
+    ['creatures that cost between 2 and 4 dollars', 't:creature usd>=2 usd<=4'],
+  ])('tests exactly the requested constraints for %s', async (text, expected) => {
+    const r = await build(text, { test_query: true });
+    expect(r.query).toBe(expected);
+    expect(r.searchCards).toHaveBeenCalledWith({ query: expected, limit: 1 });
+    expect(r.text).not.toContain('Partial interpretation');
+  });
+
+  it.each([
+    'red creatures or blue instants', 'mono-red or blue creatures',
+    'creatures with no activated abilities', 'not goblins', 'blue creatures with flying or ninjutsu',
+    'creatures with power between 4 and 2', 'creatures with power != 4',
+    'creatures with +1/+1 counters', 'mono-red creatures and mono-blue instants',
+    'creatures or instants and lands or artifacts',
+  ])('asks for clarification before testing an unsafe translation of %s', async text => {
+    const r = await build(text, { test_query: true });
+    expect(r.error).toBe(true);
+    expect(r.query).toBeUndefined();
+    expect(r.searchCards).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['rare blue instants', 'rare'],
+    ['creatures with ninjutsu', 'ninjutsu'],
+    ['blue creatures, preferably with landfall', 'landfall'],
+    ['artifacts that produce mana', 'produce mana'],
+  ])('identifies unhandled words in %s even with explanations disabled', async (input, missing) => {
+    const r = await build(input, { test_query: true, explain_mapping: false });
+    expect(r.text).toContain('Partial interpretation');
+    expect(r.text).toContain(missing);
+    expect(r.text).not.toContain('confidence (heuristic): high');
+    expect(r.searchCards).not.toHaveBeenCalled();
+  });
+});
+
 describe('existing public query guarantees', () => {
   it.each([
     [{ format: 'modern' }, 'f:modern'],
@@ -338,10 +390,21 @@ describe('bounded composition checks', () => {
 describe('negative requirements and cost syntax', () => {
   it('carries keyword exclusions into the primary query, explanation and every alternative', async () => {
     const r = await build('creatures with flying without trample');
-    expect(r.query).toContain('o:"flying" -o:"trample"');
+    expect(r.query).toContain('kw:"flying" -kw:"trample"');
     expect(r.text).toContain('without trample');
-    for (const alt of r.alternates) expect(alt).toContain('-o:"trample"');
-    expect((await build('creatures with flying but not flying')).error).toBe(true);
+    for (const alt of r.alternates) expect(alt).toContain('-kw:"trample"');
+  });
+
+  it.each([
+    ['creatures with flying but not flying', 'Conflicting requirements'],
+    ['creatures with enters the battlefield but not enters the battlefield', 'Conflicting requirements'],
+    ['creatures with flying or without trample', 'Use “and” to separate exclusions'],
+    ['creatures with flying or no trample', 'Use “and” to separate exclusions'],
+  ])('explains incompatible terms without assuming an Oracle text filter for %s', async (input, message) => {
+    const r = await build(input, { test_query: true });
+    expect(r.error).toBe(true);
+    expect(r.text).toContain(message);
+    expect(r.searchCards).not.toHaveBeenCalled();
   });
 
   it('does not collapse a hybrid symbol or mixed numeric alternative into a partial filter', async () => {

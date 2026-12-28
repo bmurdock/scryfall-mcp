@@ -1,10 +1,12 @@
 import { ScryfallClient } from '../services/scryfall-client.js';
+import { currentRequestSignal } from '../services/request-context.js';
 import { RateLimitError, ValidationError } from '../types/mcp-types.js';
 import { Color, Rarity, ScryfallCard } from '../types/scryfall-api.js';
 import { normalizeLowercaseString } from '../utils/input-normalization.js';
 import {
   FetchCardsMapResult,
   fetchCardMapWithDiagnostics,
+  formatFuzzyResolutions,
 } from './batch-card-analysis/fetcher.js';
 
 interface AnalyzeDeckCompositionInput {
@@ -35,6 +37,7 @@ interface DeckCompositionAnalysis {
   totalCards: number;
   manaCurve: Record<number, number>;
   typeBreakdown: Record<string, number>;
+  playableLandSources: number;
   colorBreakdown: Partial<Record<Color, number>>;
   rarityBreakdown: Partial<Record<Rarity, number>>;
   averageCMC: number;
@@ -264,6 +267,7 @@ export class AnalyzeDeckCompositionTool {
       };
 
     } catch (error) {
+      currentRequestSignal()?.throwIfAborted();
       if (error instanceof ValidationError) {
         return {
           content: [{
@@ -323,7 +327,7 @@ export class AnalyzeDeckCompositionTool {
     return fetchCardMapWithDiagnostics(
       this.scryfallClient,
       deckEntries.map(({ name }) => name),
-      { skipNotFound: true, match: 'exact', fallbackToFuzzy: true }
+      { match: 'exact', fallbackToFuzzy: true, cacheType: 'card_prices' }
     );
   }
 
@@ -341,6 +345,7 @@ export class AnalyzeDeckCompositionTool {
       totalCards: 0,
       manaCurve: {},
       typeBreakdown: {},
+      playableLandSources: 0,
       colorBreakdown: {},
       rarityBreakdown: {},
       averageCMC: 0,
@@ -369,6 +374,11 @@ export class AnalyzeDeckCompositionTool {
       // The curve lists all cards, but spell-curve advice must exclude lands.
       // A spell with a land back face still contributes its front-face value.
       const frontTypes = card.card_faces?.[0]?.type_line ? faceTypeWords(card.card_faces[0].type_line) : faceTypes[0];
+      // Only a modal back face can be chosen as a land drop (rule 712.9).
+      const backType = card.card_faces?.[1]?.type_line;
+      const modalLand = card.layout === 'modal_dfc' &&
+        (backType ? faceTypeWords(backType) : faceTypes[1])?.includes('land');
+      if (frontTypes.includes('land') || modalLand) analysis.playableLandSources += quantity;
       if (!frontTypes.includes('land')) {
         totalCMC += cmc * quantity;
         nonlandCount += quantity;
@@ -424,7 +434,7 @@ export class AnalyzeDeckCompositionTool {
     }
     
     // Land count recommendations
-    const landCount = analysis.typeBreakdown.lands || 0;
+    const landCount = analysis.playableLandSources;
     const expectedLands = getExpectedLandCount(format, analysis.requestedCards);
     
     if (landCount < expectedLands - 2) {
@@ -477,16 +487,7 @@ export class AnalyzeDeckCompositionTool {
       response += `${missed === 1 ? 'was' : 'were'} not analyzed.\n\n`;
     }
 
-    if (warnings?.fuzzyResolutions.length) {
-      response += `ℹ️ **Fuzzy name resolutions:**\n`;
-      for (const resolution of warnings.fuzzyResolutions.slice(0, 10)) {
-        response += `• ${resolution.requestedName} -> ${resolution.resolvedName}\n`;
-      }
-      if (warnings.fuzzyResolutions.length > 10) {
-        response += `• ${warnings.fuzzyResolutions.length - 10} more\n`;
-      }
-      response += '\n';
-    }
+    if (warnings) response += formatFuzzyResolutions(warnings.fuzzyResolutions);
 
     if (warnings?.unresolvedEntries.length) {
       response += `⚠️ **Cards not found:**\n`;
@@ -503,6 +504,7 @@ export class AnalyzeDeckCompositionTool {
       response += `• Analyzed Cards: ${analysis.totalCards} of ${analysis.requestedCards}\n`;
     }
     response += `• Average Nonland CMC: ${analysis.averageCMC.toFixed(2)}\n`;
+    response += `• Playable land sources: ${analysis.playableLandSources}\n`;
     if (params.strategy !== 'unknown') {
       response += `• Strategy: ${params.strategy}\n`;
     }

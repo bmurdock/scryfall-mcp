@@ -170,6 +170,70 @@ describe("CardDatabaseResource", () => {
     expect(Array.isArray(secondParsed.data)).toBe(true);
   });
 
+  it("keeps the complete small snapshot and does not fetch data for malformed page links", async () => {
+    await expect(resource.getPage(resource.uri + "/bad/0")).rejects.toThrow(/page/i);
+    expect(streamBulkData).not.toHaveBeenCalled();
+    const first = await resource.getPage(resource.uri);
+    expect(first).toBe(await resource.getData());
+    expect(JSON.parse(first)).not.toHaveProperty("next_page");
+  });
+
+  it.each(["memory", "disk"])("pages the %s snapshot by byte size and preserves Unicode, quotes and order", async backing => {
+    if (backing === "disk") {
+      await resource.destroy();
+      cache.destroy();
+      cache = new CacheService(60_000, 100, 0.005);
+      resource = new CardDatabaseResource({ getBulkDataInfo, streamBulkData } as never, cache);
+      expectLog("warn", "Bulk snapshot exceeds in-memory cache limit");
+    }
+    mockCards = Array.from({ length: 17 }, (_, i) => createMockCard({
+      id: "id-" + i, name: "雪 🧙 " + i, oracle_text: 'À"🧙\\\n'.repeat(9_000),
+    }));
+    const collected = [];
+    let uri: string | undefined = resource.uri;
+    let pageNumber = 0;
+    let snapshotId: string | undefined;
+    do {
+      const text = await resource.getPage(uri);
+      const page = JSON.parse(text);
+      snapshotId ??= page.snapshot_id;
+      expect(page.snapshot_id).toBe(snapshotId);
+      expect(page.page).toBe(++pageNumber);
+      expect(page.page_count).toBeGreaterThan(1);
+      expect(page.page_count).toBeLessThanOrEqual(mockCards.length);
+      expect(page.total_cards).toBe(mockCards.length);
+      expect(page.has_more).toBe(page.page < page.page_count);
+      expect(page.data.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify({ text }))).toBeLessThan(1_100_000);
+      collected.push(...page.data);
+      uri = page.next_page;
+      if (page.has_more) expect(uri).toBe(resource.uri + "/" + snapshotId + "/" + (pageNumber + 1));
+    } while (uri && pageNumber <= mockCards.length);
+    expect(collected).toEqual(JSON.parse(await resource.getData()).data);
+    expect(streamBulkData).toHaveBeenCalledTimes(1);
+    await expect(resource.getPage(resource.uri + "/" + snapshotId + "/999")).rejects.toThrow(/page/i);
+  });
+
+  it("refuses a previous page token after the snapshot changes, even if the timestamp is reused", async () => {
+    mockCards = Array.from({ length: 260 }, (_, i) => createMockCard({ id: String(i) }));
+    const first = JSON.parse(await resource.getPage(resource.uri));
+    expect(first.data).toHaveLength(250);
+    expect(first.total_cards).toBe(260);
+    mockCards[259] = createMockCard({ id: "replacement" });
+    await resource.forceRefresh();
+    await expect(resource.getPage(first.next_page)).rejects.toThrow(/restart/i);
+    const fresh = JSON.parse(await resource.getPage(resource.uri));
+    expect(fresh.snapshot_id).not.toBe(first.snapshot_id);
+    expect(JSON.parse(await resource.getPage(fresh.next_page)).data.at(-1).id).toBe("replacement");
+    expect(streamBulkData).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not send a single oversized card as an unbounded MCP message", async () => {
+    mockCards = [createMockCard({ oracle_text: "a".repeat(600_000) })];
+    await expect(resource.getPage(resource.uri)).rejects.toThrow(/card.*limit/i);
+    expect(JSON.parse(await resource.getData()).data[0].oracle_text).toHaveLength(600_000);
+  });
+
   it("refreshes when oracle_cards.updated_at changes", async () => {
     const original = await resource.getData();
     expect(JSON.parse(original).updated_at).toBe("2026-04-19T00:00:00Z");
@@ -236,10 +300,18 @@ describe("CardDatabaseResource", () => {
     expect(JSON.parse(await resource.getData()).total_cards).toBe(mockCards.length);
   });
 
-  it("renews retention on successful revalidation but lets an unverified snapshot expire", async () => {
+  it.each(["memory", "disk"])("renews %s retention on successful revalidation but lets an unverified snapshot expire", async backing => {
     vi.useFakeTimers();
+    if (backing === "disk") {
+      await resource.destroy();
+      cache.destroy();
+      cache = new CacheService(60_000, 100, 0.001);
+      resource = new CardDatabaseResource({ getBulkDataInfo, streamBulkData } as never, cache);
+      expectLog("warn", "Bulk snapshot exceeds in-memory cache limit");
+    }
     const day = 24 * 60 * 60 * 1000;
     const original = await resource.getData();
+    const diskPath = (resource as unknown as { diskSnapshot?: { path: string } }).diskSnapshot?.path;
     vi.advanceTimersByTime(day + 1);
     await expect(resource.getData()).resolves.toBe(original);
     expect(streamBulkData).toHaveBeenCalledTimes(1);
@@ -251,6 +323,7 @@ describe("CardDatabaseResource", () => {
     vi.advanceTimersByTime(day);
     await expect(resource.getData()).rejects.toThrow("offline");
     expect(streamBulkData).toHaveBeenCalledTimes(1);
+    if (diskPath) await expect(access(diskPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("serves a new oversized disk snapshot after replacing a smaller memory snapshot", async () => {

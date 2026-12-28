@@ -48,6 +48,7 @@ export interface ParsedQuery {
   context: QueryContext;
   preferred?: ParsedQuery;
   manaSymbols?: string;
+  unmatched?: string[];
 }
 
 // Color concept with detailed matching information

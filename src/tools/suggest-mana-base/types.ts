@@ -24,7 +24,6 @@ export interface LandRecommendation {
   name: string;
   count: number;
   reason: string;
-  example?: string;
 }
 
 export interface ManaBaseRecommendations {
@@ -34,8 +33,4 @@ export interface ManaBaseRecommendations {
   budget_alternatives: LandRecommendation[];
 }
 
-export interface DualCyclePlan {
-  name: string;
-  reason: string;
-  example: string;
-}
+export type DualCyclePlan = Omit<LandRecommendation, 'count'>;

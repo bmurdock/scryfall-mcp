@@ -125,7 +125,7 @@ export class BuildScryfallQueryTool {
       // A structured filter can supply the entire primary query. In that case
       // the preference is the only natural language we could interpret.
       if (parsed.confidence === 0 && parsed.preferred && (params.format || params.price_budget)) {
-        parsed.confidence = parsed.preferred.confidence;
+        parsed.confidence = parsed.unmatched?.length ? Math.min(0.45, parsed.preferred.confidence) : parsed.preferred.confidence;
       }
       if (parsed.confidence < 0.3) {
         return this.handleLowConfidenceParsing(parsed, params);
@@ -137,7 +137,7 @@ export class BuildScryfallQueryTool {
         format: params.format,
         max_results: params.max_results,
         price_budget: params.price_budget,
-        test_query: params.test_query,
+        test_query: params.test_query && !parsed.unmatched?.length,
         include_alternatives: params.include_alternatives,
       };
       
@@ -176,8 +176,10 @@ export class BuildScryfallQueryTool {
   ): string {
     let response = `**Generated Scryfall Query:**\n\`${buildResult.query}\`\n\n`;
     
-    // Add test results
-    if (testResult) {
+    if (parsed.unmatched?.length) {
+      response += '**Partial interpretation.** Unmapped words include “' + parsed.unmatched.join(' ') +
+        '”. Clarify these constraints before searching. No search was run.\n\n';
+    } else if (testResult) {
       response += `**Query Test Results:**\n`;
       const totalCards = testResult.total_cards;
       response += `Primary search returned ${totalCards} cards\n`;
@@ -205,10 +207,11 @@ export class BuildScryfallQueryTool {
     const confidence = parsed.confidence >= 0.8 ? 'high' : parsed.confidence >= 0.5 ? 'moderate' : 'low';
     response += 'Parsing confidence (heuristic): ' + confidence + '. ';
     response += 'This describes interpretation only.';
-    if (!params.test_query) response += ' No search was run.';
+    if (!params.test_query && !parsed.unmatched?.length) response += ' No search was run.';
     response += '\n\n';
 
     if (buildResult.preferenceWarning) response += buildResult.preferenceWarning + '\n\n';
+    if (parsed.unmatched?.length) return response;
 
     // Add alternatives if requested
     if (params.include_alternatives && buildResult.alternatives.length > 0) {

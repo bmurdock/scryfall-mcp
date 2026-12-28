@@ -125,7 +125,7 @@ describe('query contract remediation', () => {
   });
 
   it.each([
-    ['flying', 'o:flying'],
+    ['flying', 'kw:flying'],
     ['enters the battlefield', 'o:"enters the battlefield"'],
     ['mana cost 3', 'cmc=3'],
   ])('builds a usable tool result for the standalone concept %s', async (natural_query, expectedQuery) => {

@@ -309,7 +309,7 @@ describe('Natural-Language Query Builder', () => {
       expect(counterspellResult.query).not.toContain('t:instant OR sorcery');
       expect(dragonResult.query).toContain('t:dragon');
       expect(dragonResult.query).toContain('t:creature t:dragon');
-      expect(dragonResult.query).toContain('o:cycling');
+      expect(dragonResult.query).toContain('kw:cycling');
     });
 
     it('keeps independent type and oracle constraints conjunctive', async () => {
@@ -325,10 +325,10 @@ describe('Natural-Language Query Builder', () => {
       expect(result.query).toContain('t:creature');
       expect(result.query).not.toContain('(t:creature OR t:artifact)');
       expect(result.query).not.toContain('(t:artifact OR t:creature)');
-      expect(result.query).toContain('o:"flying"');
-      expect(result.query).toContain('o:"cycling"');
-      expect(result.query).not.toContain('(o:"cycling" OR o:"flying")');
-      expect(result.query).not.toContain('(o:"flying" OR o:"cycling")');
+      expect(result.query).toContain('kw:"flying"');
+      expect(result.query).toContain('kw:"cycling"');
+      expect(result.query).not.toContain('(kw:"cycling" OR kw:"flying")');
+      expect(result.query).not.toContain('(kw:"flying" OR kw:"cycling")');
     });
 
     it('preserves explicit price budgets in every generated alternative', async () => {
@@ -364,7 +364,7 @@ describe('Natural-Language Query Builder', () => {
       );
 
       expect(selfMillResult.query).not.toContain('t:elf');
-      expect(brainstormResult.query).not.toContain('o:storm');
+      expect(brainstormResult.query).not.toContain('kw:storm');
     });
   });
 });
