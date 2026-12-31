@@ -82,6 +82,10 @@ describe("entrypoint environment loading", () => {
       expect(scripts[script]).toContain("--import dotenv/config");
     }
 
+    // tsx watch consumes stdin to restart, so only HTTP can use that subcommand.
+    expect(scripts.dev).not.toMatch(/^tsx\b.*\bwatch\b/);
+    expect(scripts["dev:http"]).toMatch(/^tsx watch\b/);
+
     expect(scripts["dev:http:local"]).toContain("--local");
     expect(scripts["dev:http:local"]).not.toMatch(/HTTP_(HOST|PORT)=/);
   });

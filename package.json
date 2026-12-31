@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "description": "MCP server for Scryfall-backed Magic: The Gathering search, rules, and deckbuilding workflows",
   "scripts": {
-    "dev": "tsx --import dotenv/config watch src/index.ts",
-    "dev:http": "tsx --import dotenv/config watch src/http.ts",
+    "dev": "tsx --import dotenv/config src/index.ts",
+    "dev:http": "tsx watch --import dotenv/config src/http.ts",
     "dev:http:local": "tsx --import dotenv/config src/http.ts --local",
     "build": "tsc && npm run test",
     "start": "node --import dotenv/config dist/index.js",
@@ -17,7 +17,7 @@
     "lint": "eslint src --max-warnings=0",
     "lint:fix": "eslint src --fix",
     "type-check": "tsc --noEmit && tsc -p tests",
-    "inspector": "npx @modelcontextprotocol/inspector tsx --import dotenv/config src/index.ts"
+    "inspector": "npx @modelcontextprotocol/inspector@2.20.0 tsx --import dotenv/config src/index.ts"
   },
   "repository": {
     "type": "git",
