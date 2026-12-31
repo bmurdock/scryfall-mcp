@@ -28,25 +28,19 @@ it('preserves the fixing budget without assuming a land cycle is in Standard', a
 describe('calculateLandCount for Brawl', () => {
   it('recommends Commander-like land counts for 100-card Historic Brawl', () => {
     expect(calculateLandCount({
-      color_requirements: 'UR',
       deck_size: 100,
       format: 'brawl',
       strategy: 'combo',
       average_cmc: 2.7,
-      budget: 'no_limit',
-      special_requirements: [],
     })).toBe(38);
   });
 
   it('keeps Standard Brawl near 24 lands for 60-card decks', () => {
     expect(calculateLandCount({
-      color_requirements: 'UR',
       deck_size: 60,
       format: 'standardbrawl',
       strategy: 'midrange',
       average_cmc: 3,
-      budget: 'moderate',
-      special_requirements: [],
     })).toBe(24);
   });
 });
@@ -109,4 +103,19 @@ describe('SuggestManaBaseTool validation', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Color intensity for W must be between 0 and 10');
   });
+});
+
+it.each([
+  ['U', 'moderate', 'modern', 24, 1],
+  ['WU', 'budget', 'modern', 24, 1],
+  ['WUB', 'moderate', 'commander', 40, 2],
+] as const)('reserves utility slots within the %s land total', async (color_requirements, budget, format, total, utility) => {
+  const result = await new SuggestManaBaseTool().execute({
+    color_requirements, budget, format, special_requirements: ['utility_lands'],
+  });
+  const text = result.content[0].text;
+  expect(text).toContain(`${utility}x Utility Lands`);
+  if (budget === 'budget') expect(text).toContain('4x Taplands');
+  const counts = [...text.matchAll(/• (\d+)x /g)];
+  expect(counts.reduce((sum, match) => sum + Number(match[1]), 0)).toBe(total);
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AnalyzeDeckCompositionTool } from '../src/tools/analyze-deck-composition.js';
 import { FindSynergisticCardsTool } from '../src/tools/find-synergistic-cards.js';
 import { SearchAlternativesTool } from '../src/tools/search-alternatives.js';
 import { SearchFormatStaplesTool } from '../src/tools/search-format-staples.js';
@@ -116,6 +117,22 @@ describe('staple ranking', () => {
   });
 });
 
+it('ranks a supported common payoff above unrelated mythics and explains the support', async () => {
+  const cards = [
+    { ...card('Vanilla', 'Flying', 5, 'Creature'), rarity: 'mythic' },
+    card('Payoff', 'Whenever you gain life, draw a card.', 2, 'Creature'),
+    card('Source', 'You gain 3 life.'),
+    card('Lifelinker', 'Lifelink', 1, 'Creature'),
+  ];
+  const client = { getCard: async ({ identifier }: { identifier: string }) => cards.find(c => c.name === identifier) };
+  const result = await new AnalyzeDeckCompositionTool(client as unknown as ScryfallClient).execute({
+    deck_list: cards.map(c => c.name).join('\n'),
+  });
+  const keys = result.content[0].text.split('**Key Cards:**')[1];
+  expect(keys.trim()).toMatch(/^• Payoff — life gain sources \(2 distinct\)/);
+  expect(keys).not.toContain('Vanilla');
+});
+
 it('rejects removal that cannot hit the same permanent type', async () => {
   const { client } = fixture(card('Target', 'Exile target creature.'), [
     card('Disjoint', 'Destroy target artifact.'),
@@ -125,4 +142,18 @@ it('rejects removal that cannot hit the same permanent type', async () => {
   const r = await new SearchAlternativesTool(client).execute({ target_card: 'Target', direction: 'similar' });
   expect(r.content[0].text).toContain('**Flexible**');
   expect(r.content[0].text).not.toMatch(/Disjoint|Unrelated/);
+});
+
+it('puts the declared commander first and ignores sideboard payoffs', async () => {
+  const client = {
+    getCard: async ({ identifier }: { identifier: string }) =>
+      card(identifier, identifier === 'Leader' ? 'Vigilance' : 'You win the game.', 3, 'Creature'),
+  };
+  const r = await new AnalyzeDeckCompositionTool(client as unknown as ScryfallClient).execute({
+    deck_list: 'Commander\nLeader\nDeck\nWinner\nSideboard\nOther', format: 'commander',
+  });
+  const keys = r.content[0].text.split('**Key Cards:**')[1];
+  expect(keys.trim()).toMatch(/^• Leader — listed commander/);
+  expect(keys).toContain('Winner — win condition');
+  expect(keys).not.toContain('Other');
 });

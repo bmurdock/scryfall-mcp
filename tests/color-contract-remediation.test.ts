@@ -42,7 +42,7 @@ describe('mana color contract remediation', () => {
     expect(result.content[0].text).not.toContain('Colors: WWU');
   });
 
-  it('allocates recommendations to exactly the planned land total', async () => {
+  it('allocates recommendations to exactly the planned land total', () => {
     const params = {
       color_requirements: 'WUB',
       deck_size: 60,
@@ -52,7 +52,7 @@ describe('mana color contract remediation', () => {
       color_intensity: { W: 0, U: 2, B: 3 },
     } as const;
     const distribution = calculateColorDistribution(params, 24);
-    const recommendations = await generateLandRecommendations(params, distribution);
+    const recommendations = generateLandRecommendations(params, distribution);
 
     const total = [...recommendations.basics, ...recommendations.duals, ...recommendations.utility,
       ...recommendations.budget_alternatives]

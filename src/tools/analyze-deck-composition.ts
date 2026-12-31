@@ -1,56 +1,51 @@
+import { analyzeSources, type SourceReport, sourceSummary } from './suggest-mana-base/sources.js';
+import { estimateFromDeck } from './suggest-mana-base/commander-lands.js';
+import { functionalRoles } from '../utils/card-roles.js';
+import { identifyKeyCards } from './key-cards.js';
+import { deckOutput } from '../types/tool-outputs.js';
+import { deckCard, fuzzyWarnings } from '../utils/deck-results.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
-import { isCardName, priceObservation } from '../services/card-lookup.js';
+import { budgetOptions, type BudgetOptions, deckBudget, type DeckBudget, formatBudget, swapLimit } from './deck-budget.js';
 import { currentRequestSignal } from '../services/request-context.js';
 import { RateLimitError, ValidationError } from '../types/mcp-types.js';
 import { Color, Rarity, ScryfallCard } from '../types/scryfall-api.js';
 import { normalizeLowercaseString } from '../utils/input-normalization.js';
-import { cardManaValue, cardOracleText, cardTypeLine } from '../utils/card-faces.js';
-import { formatPriceEvidence } from '../utils/formatters.js';
-import { validateSetCode } from '../utils/validators.js';
+import { defaultDeckSize } from '../utils/deck-size.js';
+import { calculateLandCount } from './suggest-mana-base/planner.js';
+import { hasModalLandBack, isFrontFaceLand, cardManaValue, cardOracleText, cardTypeLine } from '../utils/card-faces.js';
+import { DeckCardEntry, matchesPrintingName, MAX_DECK_LIST_BYTES, parseDeckList } from './deck-list.js';
+export { type DeckCardEntry, parseDeckListEntries } from './deck-list.js';
 import {
   FetchCardsMapResult,
   fetchCardMapWithDiagnostics,
   formatFuzzyResolutions,
 } from './batch-card-analysis/fetcher.js';
 
-interface AnalyzeDeckCompositionInput {
+interface AnalyzeDeckCompositionInput extends BudgetOptions {
   deck_list: string;
   format?: string;
   strategy?: string;
 }
 
-interface DeckAnalysisParams {
+interface DeckAnalysisParams extends ReturnType<typeof budgetOptions> {
   deck_list: string;
   format?: string;
   strategy: string;
 }
 
-export interface DeckCardEntry {
-  name: string;
-  quantity: number;
-  printing?: string;
-}
-
-interface PriceEntry {
-  name: string;
-  price: number;
-  quantity: number;
-  evidence: string;
-  specified: boolean;
-}
-
-interface DeckCompositionAnalysis {
+export interface DeckCompositionAnalysis extends DeckBudget, ReturnType<typeof identifyKeyCards> {
+  roles: ReturnType<typeof emptyRoleCounts>;
+  gameChangers: { name: string; quantity: number }[];
   requestedCards: number;
   totalCards: number;
   manaCurve: Record<number, number>;
   typeBreakdown: Record<string, number>;
   playableLandSources: number;
+  manaSources?: SourceReport;
+  landEstimate?: ReturnType<typeof estimateFromDeck>;
   colorBreakdown: Partial<Record<Color, number>>;
   rarityBreakdown: Partial<Record<Rarity, number>>;
   averageCMC: number;
-  quotes: PriceEntry[];
-  unpriced: string[];
-  keyCards: string[];
 }
 
 interface DeckFetchWarnings {
@@ -62,7 +57,6 @@ interface DeckFetchWarnings {
   recommendationsOmitted: boolean;
 }
 
-const MAX_DECK_LIST_BYTES = 64 * 1024;
 const MAX_UNIQUE_CARD_NAMES = 100;
 const MAX_TOTAL_CARDS = 10_000;
 const MAX_CARD_QUANTITY = 1_000;
@@ -81,79 +75,19 @@ function faceTypeWords(typeLine: string): string[] {
   return typeLine.split(/—| - /, 1)[0].trim().toLowerCase().split(/\s+/);
 }
 
-function getExpectedLandCount(format: string | undefined, totalCards: number): number {
-  if (format === 'commander') {
-    return 37;
-  }
-
-  if (format === 'brawl' && totalCards >= 90) {
-    return 38;
-  }
-
-  return 24;
-}
-
-export function parseDeckListEntries(deckList: string): DeckCardEntry[] {
-  const entries = new Map<string, DeckCardEntry>();
-  let includeSection = true;
-
-  for (const rawLine of deckList.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    const section = line.toLowerCase();
-    if (section === 'commander' || section === 'deck' || section === 'main' || section === 'main deck') {
-      includeSection = true;
-      continue;
-    }
-    if (section === 'sideboard' || section === 'companion') {
-      includeSection = false;
-      continue;
-    }
-    if (!line || !includeSection) {
-      continue;
-    }
-
-    const match = line.match(/^(?:(\d+)x?\s+)?(.+?)(?:\s+\(([A-Z0-9]+)\)\s+([^\s/]+))?$/i);
-    if (!match) {
-      continue;
-    }
-
-    const quantity = match[1] ? parseInt(match[1], 10) : 1;
-    const cardName = match[2].trim();
-    if (!cardName) {
-      continue;
-    }
-
-    const set = match[3]?.toLowerCase();
-    if (set) validateSetCode(set);
-    const printing = set ? set + '/' + match[4] : undefined;
-    const key = JSON.stringify([cardName, printing]);
-    const existing = entries.get(key);
-    if (existing) existing.quantity += quantity;
-    else entries.set(key, { name: cardName, quantity, printing });
-  }
-
-  return [...entries.values()];
-}
-
 function deckEntryLabel(entry: DeckCardEntry): string {
   if (!entry.printing) return entry.name;
   const [set, number] = entry.printing.split('/');
   return `${entry.name} (${set.toUpperCase()}) ${number}`;
 }
 
-function matchesPrintingName(card: ScryfallCard, name: string): boolean {
-  const normalize = (value: string) => value.trim().toLowerCase().replace(/’/g, "'").replace(/\s*\/{2,}\s*/g, ' // ');
-  const expected = normalize(name);
-  return [card, ...card.card_faces ?? []].some(face =>
-    normalize(face.name) === expected || (face.printed_name && normalize(face.printed_name) === expected));
-}
-
 /**
  * MCP Tool for analyzing deck composition, mana curve, and balance
  */
 export class AnalyzeDeckCompositionTool {
+  readonly outputSchema = deckOutput;
   readonly name = 'analyze_deck_composition';
-  readonly description = 'Analyze deck composition, mana curve, card types, and provide balance recommendations';
+  readonly description = 'Analyze active deck composition, nonland curve, Scryfall Game Changers and current nonfoil USD costs. Optionally look for cheaper printings.';
 
   readonly inputSchema = {
     type: 'object' as const,
@@ -161,13 +95,20 @@ export class AnalyzeDeckCompositionTool {
       deck_list: {
         type: 'string',
         maxLength: MAX_DECK_LIST_BYTES,
-        description: 'Deck list with one card per line, optionally prefixed by a quantity. Arena (SET) number suffixes select exact printings.'
+        description: 'Deck list with one card per line, optionally prefixed by a quantity. Arena, Moxfield and Archidekt text exports supported. (SET) number selects a printing. Only commander and mainboard count.'
       },
       format: {
         type: 'string',
         enum: ['standard', 'modern', 'legacy', 'vintage', 'commander', 'pioneer', 'brawl', 'standardbrawl'],
         description: 'Format to analyze for (affects recommendations)'
       },
+      budget_usd: {
+        type: 'number', minimum: 0, description: 'Total nonfoil USD budget for commanders and mainboard. Supply format for swap suggestions.'
+      },
+      max_card_price: {
+        type: 'number', minimum: 0, description: 'Maximum nonfoil USD price per copy. Supply format for swap suggestions.'
+      },
+      swap_limit: swapLimit,
       strategy: {
         type: 'string',
         enum: ['aggro', 'midrange', 'control', 'combo', 'ramp', 'tribal', 'unknown'],
@@ -214,7 +155,8 @@ export class AnalyzeDeckCompositionTool {
     }
 
     return {
-      deck_list: params.deck_list.trim(),
+      ...budgetOptions(params),
+      deck_list: params.deck_list,
       format: typeof normalizedFormat === 'string' ? normalizedFormat : undefined,
       strategy
     };
@@ -223,10 +165,11 @@ export class AnalyzeDeckCompositionTool {
   async execute(args: unknown) {
     try {
       const params = this.validateParams(args);
-      
+
       // Parse deck list
-      const deckEntries = this.parseDeckList(params.deck_list);
-      
+      const parsed = parseDeckList(params.deck_list);
+      const deckEntries = parsed.entries;
+
       if (deckEntries.length === 0) {
         return {
           content: [{
@@ -256,7 +199,7 @@ export class AnalyzeDeckCompositionTool {
           isError: true
         };
       }
-      
+
       if (cardData.size === 0) {
         return {
           content: [{
@@ -268,28 +211,32 @@ export class AnalyzeDeckCompositionTool {
       }
 
       // Analyze composition
-      const analysis = this.analyzeComposition(deckEntries, cardData);
-      
-      // Generate recommendations
-      const recommendationsOmitted = analysis.totalCards !== analysis.requestedCards;
-      const recommendations = recommendationsOmitted
-        ? []
-        : this.generateRecommendations(analysis, params);
-      
+      const fuzzy = new Set(fetchResult.fuzzyResolutions.map(row => row.requestedName));
+      const options = parsed.diagnostics.length ? { ...params, swap_limit: 0 } : params;
+      const analysis = await this.analyzeComposition(deckEntries, cardData, options, fuzzy);
+      if (parsed.diagnostics.length && params.swap_limit && params.format
+          && (analysis.pricing.over_cap.length || analysis.pricing.over_budget_by > 0)) {
+        analysis.pricing.notes.push('Reprint searches skipped. Resolve the import diagnostics first.');
+      }
+      const recommendationsOmitted = analysis.totalCards !== analysis.requestedCards || fuzzy.size > 0;
+      const recommendations = recommendationsOmitted ? [] : this.generateRecommendations(analysis, params);
+
       // Format response
+      const report = buildDeckReport(parsed, fetchResult, analysis, params, recommendations);
       const responseText = this.formatAnalysisResponse(analysis, recommendations, params, {
         rateLimitError: fetchResult.rateLimitError,
         analyzedCardNames: cardData.size,
-        totalCardNames: deckEntries.length,
+        totalCardNames: new Set(deckEntries.map(entry => entry.printing ?? entry.name)).size,
         fuzzyResolutions: fetchResult.fuzzyResolutions,
         unresolvedEntries: deckEntries.filter(entry => fetchResult.notFound.includes(entry.printing ?? entry.name)),
         recommendationsOmitted,
       });
-      
+
       return {
+        structuredContent: report,
         content: [{
           type: 'text',
-          text: responseText
+          text: responseText + formatImportNotes(report)
         }]
       };
 
@@ -315,15 +262,9 @@ export class AnalyzeDeckCompositionTool {
     }
   }
 
-  /**
-   * Parse deck list into individual card names
-   */
-  private parseDeckList(deckList: string): DeckCardEntry[] {
-    return parseDeckListEntries(deckList);
-  }
-
   private validateDeckEntries(deckEntries: DeckCardEntry[]): void {
-    if (deckEntries.length > MAX_UNIQUE_CARD_NAMES) {
+    const distinct = new Set(deckEntries.map(entry => JSON.stringify([entry.name, entry.printing])));
+    if (distinct.size > MAX_UNIQUE_CARD_NAMES) {
       throw new ValidationError(
         `Deck list cannot contain more than ${MAX_UNIQUE_CARD_NAMES} unique card names or printings`
       );
@@ -363,10 +304,40 @@ export class AnalyzeDeckCompositionTool {
     return `Rate limit exceeded.${retry} No deck analysis was produced.`;
   }
 
+  private recordCardDetails(analysis: DeckCompositionAnalysis, card: ScryfallCard, quantity: number): void {
+    const faceTypes = cardTypeLine(card).split(' // ').map(faceTypeWords);
+    const colors = card.color_identity || [];
+    const rarity = card.rarity || 'common';
+
+    // A card contributes its quantity once to each applicable type, even across faces.
+    for (const type of new Set(faceTypes.flat())) {
+      const label = CARD_TYPE_LABELS.get(type);
+      if (label) {
+        analysis.typeBreakdown[label] = (analysis.typeBreakdown[label] || 0) + quantity;
+      }
+    }
+
+    // Color breakdown
+    for (const color of colors) {
+      analysis.colorBreakdown[color] = (analysis.colorBreakdown[color] || 0) + quantity;
+    }
+
+    // Rarity breakdown
+    analysis.rarityBreakdown[rarity] = (analysis.rarityBreakdown[rarity] || 0) + quantity;
+  }
+
   /**
    * Analyze deck composition
    */
-  private analyzeComposition(deckEntries: DeckCardEntry[], cardData: Map<string, ScryfallCard>): DeckCompositionAnalysis {
+  private async analyzeComposition(
+    deckEntries: DeckCardEntry[], cardData: Map<string, ScryfallCard>, params: DeckAnalysisParams, fuzzy: Set<string>
+  ) {
+    for (const { printing, name } of deckEntries) {
+      const card = printing && cardData.get(printing);
+      if (card && !matchesPrintingName(card, name)) {
+        throw new ValidationError(`Printing ${printing} is "${card.name}". Check the supplied name "${name}".`);
+      }
+    }
     const analysis: DeckCompositionAnalysis = {
       requestedCards: deckEntries.reduce((sum, entry) => sum + entry.quantity, 0),
       totalCards: 0,
@@ -376,80 +347,45 @@ export class AnalyzeDeckCompositionTool {
       colorBreakdown: {},
       rarityBreakdown: {},
       averageCMC: 0,
-      quotes: [],
-      unpriced: [],
-      keyCards: []
+      ...await deckBudget(this.scryfallClient, deckEntries, cardData, params, fuzzy),
+      roles: emptyRoleCounts(), gameChangers: [],
+      keyCards: [], synergy: { distinct: 0, linked: 0, cards: [] },
     };
 
+    const resolved: { card: ScryfallCard; quantity: number; commander?: boolean }[] = [];
     let totalCMC = 0;
     let nonlandCount = 0;
-    
+
     // Analyze each card
     for (const entry of deckEntries) {
       const card = cardData.get(entry.printing ?? entry.name);
       if (!card) continue;
-      if (entry.printing && !matchesPrintingName(card, entry.name)) {
-        throw new ValidationError(`Printing ${entry.printing} is "${card.name}". Check the supplied name "${entry.name}".`);
-      }
-
       const quantity = entry.quantity;
       analysis.totalCards += quantity;
       const cmc = cardManaValue(card);
-      const faceTypes = cardTypeLine(card).split(' // ').map(faceTypeWords);
-      const colors = card.color_identity || [];
-      const rarity = card.rarity || 'common';
-      
-      // Mana curve
-      analysis.manaCurve[cmc] = (analysis.manaCurve[cmc] || 0) + quantity;
-      // The curve lists all cards, but spell-curve advice must exclude lands.
-      // A spell with a land back face still contributes its front-face value.
-      const frontTypes = card.card_faces?.[0]?.type_line ? faceTypeWords(card.card_faces[0].type_line) : faceTypes[0];
-      // Only a modal back face can be chosen as a land drop (rule 712.9).
-      const backType = card.card_faces?.[1]?.type_line;
-      const modalLand = card.layout === 'modal_dfc' &&
-        (backType ? faceTypeWords(backType) : faceTypes[1])?.includes('land');
-      if (frontTypes.includes('land') || modalLand) analysis.playableLandSources += quantity;
-      if (!frontTypes.includes('land')) {
+      const frontLand = isFrontFaceLand(card);
+      if (frontLand || hasModalLandBack(card)) analysis.playableLandSources += quantity;
+      if (!frontLand) {
+        analysis.manaCurve[cmc] = (analysis.manaCurve[cmc] || 0) + quantity;
         totalCMC += cmc * quantity;
         nonlandCount += quantity;
       }
-      
-      // A card contributes its quantity once to each applicable type, even across faces.
-      for (const type of new Set(faceTypes.flat())) {
-        const label = CARD_TYPE_LABELS.get(type);
-        if (label) {
-          analysis.typeBreakdown[label] = (analysis.typeBreakdown[label] || 0) + quantity;
-        }
-      }
 
-      // Color breakdown
-      for (const color of colors) {
-        analysis.colorBreakdown[color] = (analysis.colorBreakdown[color] || 0) + quantity;
+      if (!fuzzy.has(entry.printing ?? entry.name)) {
+        if (card.game_changer === true) analysis.gameChangers.push({ name: card.name, quantity });
+        resolved.push({ card, quantity, commander: entry.commander });
+        countRoles(analysis.roles, card, quantity);
       }
-      
-      // Rarity breakdown
-      analysis.rarityBreakdown[rarity] = (analysis.rarityBreakdown[rarity] || 0) + quantity;
-      
-      const price = card.prices?.usd ? Number(card.prices.usd) : NaN;
-      const evidence = formatPriceEvidence(card);
-      if (Number.isFinite(price) && !priceObservation(card).expired) {
-        analysis.quotes.push({
-          name: card.name, quantity, price, evidence, specified: !!entry.printing || !isCardName(entry.name),
-        });
-      } else {
-        analysis.unpriced.push(card.name + (evidence ? ' (' + evidence + ')' : ''));
-      }
-      
-      // Key cards (mythic/rare with relevant abilities)
-      if ((rarity === 'mythic' || rarity === 'rare') && cardOracleText(card) && !analysis.keyCards.includes(card.name)) {
-        analysis.keyCards.push(card.name);
-      }
+      this.recordCardDetails(analysis, card, quantity);
     }
-    
+
+    if (params.format === 'commander' && analysis.totalCards === analysis.requestedCards && analysis.totalCards <= 100 && !fuzzy.size) {
+      analysis.manaSources = analyzeSources(resolved)?.report;
+      analysis.landEstimate = estimateFromDeck(resolved);
+    }
+    Object.assign(analysis, identifyKeyCards(resolved, params.strategy));
     analysis.averageCMC = nonlandCount > 0 ? totalCMC / nonlandCount : 0;
-    
-    analysis.quotes.sort((a, b) => b.price - a.price);
-    
+
     return analysis;
   }
 
@@ -459,48 +395,62 @@ export class AnalyzeDeckCompositionTool {
   private generateRecommendations(analysis: DeckCompositionAnalysis, params: DeckAnalysisParams): string[] {
     const recommendations: string[] = [];
     const { strategy, format } = params;
-    
+
     // Mana curve recommendations
     if (analysis.averageCMC > 4 && strategy === 'aggro') {
       recommendations.push('⚡ Mana curve too high for aggro - consider more 1-2 mana cards');
     } else if (analysis.averageCMC < 2.5 && strategy === 'control') {
       recommendations.push('🏰 Mana curve too low for control - consider more high-impact cards');
     }
-    
-    // Land count recommendations
-    const landCount = analysis.playableLandSources;
-    const expectedLands = getExpectedLandCount(format, analysis.requestedCards);
-    
-    if (landCount < expectedLands - 2) {
-      recommendations.push(`🌍 Consider adding ${expectedLands - landCount} more lands`);
-    } else if (landCount > expectedLands + 2) {
-      recommendations.push(`🌍 Consider reducing lands by ${landCount - expectedLands}`);
+
+    if (format === 'commander') {
+      recommendations.push(...commanderAdvice(analysis));
+    } else {
+      this.addBalanceAdvice(analysis, params, recommendations);
     }
-    
-    // Creature count recommendations
-    const creatureCount = analysis.typeBreakdown.creatures || 0;
-    const totalNonLands = analysis.totalCards - landCount;
-    
-    if (strategy === 'aggro' && creatureCount < totalNonLands * 0.6) {
-      recommendations.push('⚔️ Aggro decks typically want 60%+ creatures');
-    } else if (strategy === 'control' && creatureCount > totalNonLands * 0.3) {
-      recommendations.push('🛡️ Control decks typically want fewer creatures');
-    }
-    
+
     // Color balance recommendations
     const colorCount = Object.keys(analysis.colorBreakdown).length;
     if (colorCount > 3) {
       recommendations.push('🎨 Consider focusing on fewer colors for better consistency');
     }
-    
+
     // Expensive cards warning
     const expensive = analysis.quotes.filter(card => card.price > 5);
     if (expensive.length > 5) {
       const totalCost = expensive.reduce((sum, card) => sum + (card.price * card.quantity), 0);
       recommendations.push(`💰 Deck contains ${expensive.length} expensive cards (total: $${totalCost.toFixed(2)})`);
     }
-    
+
     return recommendations;
+  }
+
+  private addBalanceAdvice(analysis: DeckCompositionAnalysis, params: DeckAnalysisParams, recommendations: string[]) {
+    const { strategy, format } = params;
+    const landCount = analysis.playableLandSources;
+    // Short lists are partial builds below the planner's minimum deck size.
+    const expectedLands = calculateLandCount({
+      format,
+      deck_size: analysis.requestedCards < 40 ? defaultDeckSize(format) : analysis.requestedCards,
+      strategy,
+      average_cmc: analysis.averageCMC,
+    });
+
+    if (landCount < expectedLands - 2) {
+      recommendations.push(`🌍 Consider adding ${expectedLands - landCount} more lands`);
+    } else if (landCount > expectedLands + 2) {
+      recommendations.push(`🌍 Consider reducing lands by ${landCount - expectedLands}`);
+    }
+
+    // Creature count recommendations
+    const creatureCount = analysis.typeBreakdown.creatures || 0;
+    const totalNonLands = analysis.totalCards - landCount;
+
+    if (strategy === 'aggro' && creatureCount < totalNonLands * 0.6) {
+      recommendations.push('⚔️ Aggro decks typically want 60%+ creatures');
+    } else if (strategy === 'control' && creatureCount > totalNonLands * 0.3) {
+      recommendations.push('🛡️ Control decks typically want fewer creatures');
+    }
   }
 
   /**
@@ -512,8 +462,30 @@ export class AnalyzeDeckCompositionTool {
     params: DeckAnalysisParams,
     warnings?: DeckFetchWarnings
   ): string {
-    let response = `**Deck Composition Analysis**\n\n`;
+    let response = '**Deck Composition Analysis**\n\n';
+    const sizeWarning = commanderSizeWarning(params.format, analysis.requestedCards);
+    if (sizeWarning) response += sizeWarning + '\n\n';
+    response += this.formatWarnings(warnings);
+    response += this.formatOverview(analysis, params);
+    response += this.formatDistributions(analysis);
+    if (warnings?.recommendationsOmitted) {
+      response += `⚠️ **Recommendations omitted:** one or more requested cards could not be resolved exactly.\n\n`;
+    }
 
+    // Recommendations
+    if (recommendations.length > 0) {
+      response += `💡 **Recommendations:**\n`;
+      for (const rec of recommendations) {
+        response += `${rec}\n`;
+      }
+      response += '\n';
+    }
+
+    return response + this.formatPricesAndKeyCards(analysis);
+  }
+
+  private formatWarnings(warnings?: DeckFetchWarnings): string {
+    let response = '';
     if (warnings?.rateLimitError) {
       const retry = warnings.rateLimitError.retryAfter ? ` Retry after ${warnings.rateLimitError.retryAfter}s.` : '';
       const missed = Math.max(0, warnings.totalCardNames - warnings.analyzedCardNames);
@@ -531,7 +503,11 @@ export class AnalyzeDeckCompositionTool {
       }
       response += '\n';
     }
-    
+    return response;
+  }
+
+  private formatOverview(analysis: DeckCompositionAnalysis, params: DeckAnalysisParams): string {
+    let response = '';
     // Basic stats
     response += `📊 **Overview:**\n`;
     response += `• Total Cards: ${analysis.requestedCards}\n`;
@@ -547,9 +523,13 @@ export class AnalyzeDeckCompositionTool {
       response += `• Format: ${params.format}\n`;
     }
     response += '\n';
-    
+    return response;
+  }
+
+  private formatDistributions(analysis: DeckCompositionAnalysis): string {
+    let response = '';
     // Mana curve
-    response += `⚡ **Mana Curve:**\n`;
+    response += `⚡ **Nonland Mana Curve:**\n`;
     const displayedManaValues = Object.entries(analysis.manaCurve)
       .filter(([manaValue]) => Number(manaValue) < 7)
       .sort(([left], [right]) => Number(left) - Number(right));
@@ -563,14 +543,14 @@ export class AnalyzeDeckCompositionTool {
       }
     }
     response += '\n';
-    
+
     // Type breakdown
     response += `🃏 **Card Types:**\n`;
     for (const [type, count] of Object.entries(analysis.typeBreakdown)) {
       response += `• ${type}: ${count}\n`;
     }
     response += '\n';
-    
+
     // Color breakdown
     if (Object.keys(analysis.colorBreakdown).length > 0) {
       response += `🎨 **Color Identity:**\n`;
@@ -581,20 +561,11 @@ export class AnalyzeDeckCompositionTool {
       }
       response += '\n';
     }
-    
-    if (warnings?.recommendationsOmitted) {
-      response += `⚠️ **Recommendations omitted:** one or more requested cards could not be analyzed.\n\n`;
-    }
+    return response;
+  }
 
-    // Recommendations
-    if (recommendations.length > 0) {
-      response += `💡 **Recommendations:**\n`;
-      for (const rec of recommendations) {
-        response += `${rec}\n`;
-      }
-      response += '\n';
-    }
-    
+  private formatPricesAndKeyCards(analysis: DeckCompositionAnalysis): string {
+    let response = formatBudget(analysis.pricing);
     const shown = analysis.quotes.filter((card, index) => card.specified || (index < 5 && card.price > 5));
     if (shown.length > 0) {
       response += '💰 **Requested printings and top prices over $5 (USD, nonfoil)**\n';
@@ -608,15 +579,123 @@ export class AnalyzeDeckCompositionTool {
     if (analysis.unpriced.length) {
       response += 'USD price unavailable for ' + analysis.unpriced.join(', ') + '.\n\n';
     }
-    
-    // Key cards
+
+    if (analysis.gameChangers.length) {
+      response += '**Scryfall Game Changers**\n';
+      for (const row of analysis.gameChangers) response += '• ' + row.quantity + 'x ' + row.name + '\n';
+      response += '\n';
+    }
+    response += formatSynergy(analysis);
     if (analysis.keyCards.length > 0) {
       response += `⭐ **Key Cards:**\n`;
-      for (const cardName of analysis.keyCards.slice(0, 8)) {
-        response += `• ${cardName}\n`;
+      for (const { name, reasons } of analysis.keyCards) {
+        response += `• ${name} — ${reasons.join(', ')}\n`;
       }
     }
-    
+
     return response;
   }
+}
+
+function buildDeckReport(
+  parsed: ReturnType<typeof parseDeckList>, fetch: FetchCardsMapResult,
+  analysis: DeckCompositionAnalysis, params: DeckAnalysisParams, recommendations: string[]
+) {
+  const { sections, entries, diagnostics } = parsed;
+  const unresolved: string[] = [];
+  const cards = entries.flatMap(entry => {
+    const card = fetch.cards.get(entry.printing ?? entry.name);
+    if (!card) {
+      unresolved.push(deckEntryLabel(entry));
+      return [];
+    }
+    return [{ ...deckCard(card), requested_name: entry.name, quantity: entry.quantity, commander: !!entry.commander }];
+  });
+  for (const row of [...sections.commander, ...sections.mainboard]) {
+    if (!fetch.cards.has(row.printing ?? row.name)) {
+      diagnostics.push({ line: row.line, message: 'Could not resolve ' + deckEntryLabel(row) + '. Check spelling and printing or retry.' });
+    }
+  }
+  const warnings = fuzzyWarnings(fetch.fuzzyResolutions);
+  const sizeWarning = commanderSizeWarning(params.format, analysis.requestedCards);
+  if (sizeWarning) warnings.unshift(sizeWarning);
+  if (fetch.rateLimitError) warnings.push('Rate limit exceeded. Analysis is partial.');
+  warnings.push(...diagnostics.map(d => 'Line ' + d.line + ': ' + d.message));
+  return {
+    ...(analysis.manaSources && { mana_sources: analysis.manaSources }),
+    ...(analysis.landEstimate && { land_estimate: analysis.landEstimate }),
+    role_counts: analysis.roles, synergy: analysis.synergy,
+    cards, sections, diagnostics, warnings, unresolved, recommendations, game_changers: analysis.gameChangers,
+    format: params.format, strategy: params.strategy, recommendations_omitted: unresolved.length > 0 || fetch.fuzzyResolutions.length > 0,
+    requested_cards: analysis.requestedCards, total_cards: analysis.totalCards, mana_curve: analysis.manaCurve,
+    type_breakdown: analysis.typeBreakdown, color_breakdown: analysis.colorBreakdown,
+    rarity_breakdown: analysis.rarityBreakdown, playable_land_sources: analysis.playableLandSources,
+    pricing: analysis.pricing,
+    average_cmc: analysis.averageCMC, quotes: analysis.quotes, unpriced: analysis.unpriced, key_cards: analysis.keyCards,
+  };
+}
+
+function formatImportNotes({ sections, diagnostics }: ReturnType<typeof buildDeckReport>) {
+  const notes = diagnostics.map(d => 'Line ' + d.line + ': ' + d.message);
+  for (const zone of ['sideboard', 'companion', 'maybeboard'] as const) {
+    const count = sections[zone].reduce((sum, row) => sum + row.quantity, 0);
+    if (count) notes.push(zone + ': ' + count + ' excluded from analysis.');
+  }
+  return notes.length ? '\n**Import notes**\n' + notes.join('\n') + '\n' : '';
+}
+
+function emptyRoleCounts() {
+  return { ramp: 0, draw: 0, removal: 0, board_wipes: 0, protection: 0,
+    interaction: 0, recursion: 0, graveyard_hate: 0, engines: 0, finishers: 0 };
+}
+
+function countRoles(counts: ReturnType<typeof emptyRoleCounts>, card: ScryfallCard, quantity: number) {
+  const roles = functionalRoles(card);
+  if (roles.includes('land ramp') || roles.includes('mana production')) counts.ramp += quantity;
+  if (roles.includes('card draw')) counts.draw += quantity;
+  if (roles.includes('targeted removal')) counts.removal += quantity;
+  if (roles.includes('board wipe')) counts.board_wipes += quantity;
+  const damage = roles.includes('direct damage') && /damage to (?:any target|target (?:creature|planeswalker))/i.test(cardOracleText(card));
+  if (damage || roles.some(role => ['counterspell', 'bounce', 'targeted removal', 'board wipe', 'graveyard hate'].includes(role))) {
+    counts.interaction += quantity;
+  }
+  if (roles.includes('recursion')) counts.recursion += quantity;
+  if (roles.includes('graveyard hate')) counts.graveyard_hate += quantity;
+  if (roles.includes('repeatable engine')) counts.engines += quantity;
+  if (roles.includes('finisher')) counts.finishers += quantity;
+  if (roles.includes('protection')) counts.protection += quantity;
+}
+
+function commanderSizeWarning(format: string | undefined, size: number) {
+  if (format !== 'commander' || size === 100) return;
+  return 'Commander deck size: ' + size + '/100 cards including commanders. Check the list before adjusting lands.';
+}
+
+function commanderAdvice(analysis: DeckCompositionAnalysis) {
+  const { ramp, draw, removal, board_wipes, protection } = analysis.roles;
+  return [
+    'Commander guidelines (estimated counts / typical range, adjust for strategy):',
+    'Ramp ' + ramp + '/10–12, draw ' + draw + '/10–12, targeted removal ' + removal + '/8–10.',
+    'Board wipes ' + board_wipes + '/2–3, protection ' + protection + '/3–5.',
+    analysis.landEstimate?.explanation ?? ('General guideline for playable lands ' + analysis.playableLandSources
+      + '/36–38. A tailored estimate needs 100 cards with one marked commander and known mainboard spell mana values.'),
+    ...(analysis.manaSources ? sourceSummary(analysis.manaSources) : []),
+  ];
+}
+
+function formatSynergy(analysis: DeckCompositionAnalysis) {
+  const { interaction, recursion, graveyard_hate, engines, finishers } = analysis.roles;
+  let response = '**Estimated roles (copies, may overlap)**\n'
+    + 'Interaction ' + interaction + ', recursion ' + recursion + ', graveyard hate ' + graveyard_hate
+    + ', repeatable engines ' + engines + ', finishers ' + finishers + '.\n';
+  const { linked, distinct, cards } = analysis.synergy;
+  response += '**Mechanical synergy** — ' + linked + '/' + distinct
+    + ' distinct resolved cards have a potential partner. Check conditions before relying on a pairing.\n';
+  for (const row of cards.slice(0, 5)) {
+    if (!row.partners.length) break;
+    response += '• ' + row.name + ' — ' + row.reasons.join(', ') + '. Examples: ' + row.partners.join(', ');
+    if (row.cautions.length) response += '. Check ' + row.cautions.join(', ');
+    response += '\n';
+  }
+  return response + '\n';
 }

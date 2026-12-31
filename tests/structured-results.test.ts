@@ -107,9 +107,34 @@ describe('structured tool results through the MCP SDK', () => {
   it('advertises schemas, validates successful and empty results, and preserves tool errors', async () => {
     const { tools } = await client.listTools();
     const cases = [
+      ['analyze_deck_composition', { deck_list: '2 Lightning Bolt (M11) 149 #Burn' }, {
+        role_counts: { interaction: 2 },
+        synergy: { distinct: 1, linked: 0, cards: [{ name: bolt.name, partners: [] }] },
+        pricing: { known_total: 1.66, specified_copies: 2, complete: true, swaps: [] },
+        total_cards: 2, recommendations_omitted: false, sections: { mainboard: [{ printing: 'm11/149', tags: ['Burn'] }] },
+        cards: [{ id: bolt.id, quantity: 2, roles: ['direct damage'] }],
+      }],
       ['batch_card_analysis', { card_list: [bolt.name, bolt.name], format: 'modern', analysis_type: 'comprehensive' }, {
         pricing: { known_total: 1.66, priced: 2 }, legality: { modern: { legal: 2 } },
         composition: { color_symbols: { R: 2 } }, synergy: { types: { instant: 2 } },
+      }],
+      ['analyze_deck_composition', { format: 'commander', deck_list: 'Commander\nAdrix and Nev, Twincasters (SLD) 1544\nDeck\n99 Lightning Bolt' }, {
+        land_estimate: { method: 'karsten', land_count: 35, average_cmc: 1, dedicated_lands: 0 },
+        mana_sources: { library_size: 99, pip_counts: { R: 99, G: 1, U: 1 }, trials: 4096 },
+      }],
+      ['suggest_mana_base', { deck_list: 'Commander\nAdrix and Nev, Twincasters (SLD) 1544\nDeck\nLightning Bolt' }, {
+        mana_sources: { listed: 1, land_slots: 0, trials: 0, casting: [], pip_counts: { G: 1, U: 1, R: 1 } },
+        verification_query: 't:land ci<=gu f:commander',
+      }],
+      ['suggest_mana_base', { format: 'commander', color_requirements: 'R', average_cmc: 1, cheap_draw_ramp_count: 0 }, {
+        land_count: 35, land_estimate: { method: 'karsten', cheap_draw_ramp_count: 0 },
+      }],
+      ['suggest_mana_base', { color_requirements: 'BR', format: 'commander', named_lands: true, max_price: 1 }, {
+        land_pricing: { known_usd: null, unfilled_slots: 40, max_price: 1 },
+        land_recommendations: { duals: [{ count: 4, unfilled: true }] },
+      }],
+      ['suggest_mana_base', { color_requirements: 'UR' }, {
+        land_count: expect.any(Number), land_recommendations: { basics: expect.any(Array) }, verification_query: 't:land ci<=ur',
       }],
       ['search_format_staples', { format: 'modern', limit: 1 }, {
         cards: [{ name: bolt.name, oracle_id: bolt.oracle_id }], recommendations: [bolt.name], sampled: 2,
@@ -137,6 +162,7 @@ describe('structured tool results through the MCP SDK', () => {
       ['build_scryfall_query', { natural_query: 'green creature spells' }, { query: 'c:g t:creature is:spell', status: 'generated' }],
       ['build_scryfall_query', { natural_query: 'xyzzyplugh' }, { status: 'unrecognized' }],
     ] as const;
+    expect(tools.map(tool => tool.name).sort()).toEqual([...new Set(cases.map(([name]) => name))].sort());
     for (const [name, args, expected] of cases) {
       expect(tools.find(tool => tool.name === name)?.outputSchema, name).toMatchObject({ type: 'object' });
       const result = await client.callTool({ name, arguments: args });

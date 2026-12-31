@@ -35,14 +35,14 @@ describe('reviewed tool contracts', () => {
     }
   );
 
-  it.each(['enters_untapped', 'basic_types', 'nonbasic_hate_protection', 'utility_lands', 'combo_lands', ' UTILITY_LANDS '])(
+  it.each(['enters_untapped', 'basic_types', 'nonbasic_hate_protection', 'combo_lands'])(
     'explicitly rejects unsupported %s requirements', async requirement => {
       const tool = new SuggestManaBaseTool();
       const result = await tool.execute({ color_requirements: 'WU', budget: 'budget', special_requirements: [requirement] });
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('not supported');
       expect(result.content[0].text).not.toContain('4x Taplands');
-      expect(tool.inputSchema.properties).not.toHaveProperty('special_requirements');
+      expect(tool.inputSchema.properties.special_requirements.items.enum).toEqual(['utility_lands']);
     }
   );
 

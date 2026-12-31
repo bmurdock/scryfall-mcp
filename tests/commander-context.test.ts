@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { SearchAlternativesTool } from '../src/tools/search-alternatives.js';
 import { SearchFormatStaplesTool } from '../src/tools/search-format-staples.js';
 import { FindSynergisticCardsTool } from '../src/tools/find-synergistic-cards.js';
+import { SuggestManaBaseTool } from '../src/tools/suggest-mana-base.js';
+import { AnalyzeDeckCompositionTool } from '../src/tools/analyze-deck-composition.js';
 import { BuildScryfallQueryTool } from '../src/tools/build-scryfall-query.js';
 import { GetCardTool } from '../src/tools/get-card.js';
 import { ScryfallAPIError } from '../src/types/mcp-types.js';
@@ -71,6 +73,8 @@ describe('Commander context', () => {
     const client = fixture([card('Colorless', ''), card('Black', 'B')]);
     client.getCard.mockResolvedValue({ ...leader, color_identity: [] });
     const args = { commander: 'Colorless commander' };
+    const plan = await new SuggestManaBaseTool(client as never).execute(args);
+    expect(plan.structuredContent?.land_recommendations.basics[0].name).toBe('Wastes');
     const result = await new SearchFormatStaplesTool(client as never).execute(args);
     expect(result.structuredContent?.recommendations).toEqual(['Colorless']);
   });
@@ -113,6 +117,27 @@ describe('Commander context', () => {
       expect(query).toContain('ci<=br');
       expect(query).not.toMatch(/defender|prevent|sphinx/i);
     }
+  });
+
+  it('infers the mana plan and rejects out-of-identity colors', async () => {
+    const tool = new SuggestManaBaseTool(fixture() as never);
+    const result = await tool.execute({ commander: leader.name });
+    expect(result.structuredContent?.verification_query).toBe('t:land ci<=br f:commander');
+    expect(result.content[0].text).toContain('/100');
+    expect((await tool.execute({ commander: leader.name, color_requirements: 'U' })).isError).toBe(true);
+  });
+
+  it('counts active copies and warns before giving Commander guidelines', async () => {
+    const tool = new AnalyzeDeckCompositionTool(fixture() as never);
+    const args = { format: 'commander', strategy: 'aggro', deck_list: 'Commander\n1 Ingris Stingerquill\nDeck\n98 Phyrexian Arena\nSideboard\n1 Opt' };
+    const result = await tool.execute(args);
+    const text = result.content[0].text;
+    expect(text).toContain('99/100');
+    expect(text.indexOf('99/100')).toBeLessThan(text.indexOf('36–38'));
+    expect(text).not.toContain('60%');
+    expect(result.structuredContent?.role_counts.draw).toBe(98);
+    const full = await tool.execute({ ...args, deck_list: args.deck_list.replace('98', '99') });
+    expect(full.structuredContent?.warnings).toEqual([]);
   });
 
   it('discloses fuzzy lookups and leaves printing identifiers alone', async () => {

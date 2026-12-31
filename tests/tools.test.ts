@@ -1285,7 +1285,7 @@ describe('MCP Tools', () => {
 
       expect(result.isError).toBeUndefined();
       expect(result.content[0].text).toContain('Total Cards: 24');
-      expect(result.content[0].text).toContain('0 CMC: 20');
+      expect(result.content[0].text).not.toContain('0 CMC:');
       expect(result.content[0].text).toContain('1 CMC: 4');
       expect(result.content[0].text).toContain('lands: 20');
     });
@@ -1474,7 +1474,7 @@ describe('MCP Tools', () => {
       expect(result.isError).toBeUndefined();
       expect(text).toContain('Average Nonland CMC: 5.00');
       expect(text).toContain('⚡ Mana curve too high for aggro');
-      expect(text).toContain('🌍 Consider adding 20 more lands');
+      expect(text).toContain('🌍 Consider adding 19 more lands');
       expect(text).toContain('💰 Deck contains 6 expensive cards (total: $232.50)');
       expect(text).toContain('• 3x Thundermaw Hellkite: $18.00 each');
       expect(text).toContain('⭐ **Key Cards:**');

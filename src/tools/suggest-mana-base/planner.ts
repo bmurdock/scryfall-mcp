@@ -1,3 +1,4 @@
+import { commanderLandEstimate } from './commander-lands.js';
 import {
   DualCyclePlan,
   LandRecommendation,
@@ -6,6 +7,7 @@ import {
 } from './types.js';
 
 const BASIC_NAMES = {
+  C: 'Wastes',
   W: 'Plains',
   U: 'Island',
   B: 'Swamp',
@@ -50,7 +52,25 @@ function distributeCycleCounts(
   return recommendations;
 }
 
-export function calculateLandCount(params: ManaBaseParams): number {
+type LandInputs = Pick<ManaBaseParams, 'deck_size' | 'strategy' | 'average_cmc' | 'format' | 'cheap_draw_ramp_count'>;
+
+export function planLands(params: LandInputs) {
+  const { format, deck_size, average_cmc, cheap_draw_ramp_count } = params;
+  if (format === 'commander' && deck_size === 100 && average_cmc !== undefined && cheap_draw_ramp_count !== undefined) {
+    return commanderLandEstimate(average_cmc, cheap_draw_ramp_count);
+  }
+  const land_count = strategyLandCount(params);
+  const explanation = format === 'commander'
+    ? 'Using the strategy estimate. The Commander formula requires 100 cards, average_cmc and cheap_draw_ramp_count.'
+    : 'Using the strategy estimate.';
+  return { method: 'strategy', land_count, explanation };
+}
+
+export function calculateLandCount(params: LandInputs): number {
+  return planLands(params).land_count;
+}
+
+function strategyLandCount(params: LandInputs): number {
   const { deck_size, strategy, average_cmc } = params;
 
   const baseRatios = {
@@ -61,7 +81,7 @@ export function calculateLandCount(params: ManaBaseParams): number {
     ramp: 0.45,
   };
 
-  let baseCount = Math.round(deck_size * baseRatios[strategy as keyof typeof baseRatios]);
+  let baseCount = Math.round(deck_size * (baseRatios[strategy as keyof typeof baseRatios] ?? baseRatios.midrange));
 
   if (average_cmc !== undefined) {
     if (average_cmc > 4) {
@@ -87,8 +107,10 @@ export function calculateColorDistribution(
   const { color_requirements, color_intensity } = params;
   const colors = [...new Set(color_requirements.split(''))];
 
+  // Reserve utility slots from basics, preserving the fixing allocation.
+  const utility = params.special_requirements.includes('utility_lands') ? Math.round(landCount * 0.05) : 0;
   if (colors.length === 1) {
-    return { [colors[0]]: landCount, colorless: 0 };
+    return { [colors[0]]: landCount - utility, colorless: 0, utility };
   }
 
   const distribution: Record<string, number> = {};
@@ -101,7 +123,7 @@ export function calculateColorDistribution(
   }
 
   const reservedSlots = Math.min(Math.floor(landCount * 0.3), colors.length * 2);
-  const availableSlots = landCount - reservedSlots;
+  const availableSlots = landCount - reservedSlots - utility;
   const exactAllocations = colors.map((color) => {
     const ratio = distribution[color] / totalIntensity;
     const exact = availableSlots * ratio;
@@ -120,29 +142,48 @@ export function calculateColorDistribution(
   }
 
   const remainingSlots = availableSlots - assignedSlots;
+  exactAllocations.sort((a, b) => b.fraction - a.fraction);
   exactAllocations
-    .sort((a, b) => b.fraction - a.fraction)
     .slice(0, remainingSlots)
     .forEach((allocation) => {
       distribution[allocation.color] += 1;
     });
 
   distribution.dual = reservedSlots;
-  distribution.utility = Math.max(
-    0,
-    landCount - Object.values(distribution).reduce((sum, value) => sum + value, 0)
-  );
+  distribution.utility = utility;
 
   return distribution;
 }
 
-export async function generateLandRecommendations(
+function getDualCycles(format: string | undefined, budget: string): DualCyclePlan[] {
+  const cycles: DualCyclePlan[] = [];
+  const eternal = format === 'legacy' || format === 'vintage';
+  if (eternal && (budget === 'no_limit' || budget === 'expensive')) {
+    cycles.push({ name: 'Original Dual Lands', reason: 'Untapped duals with basic land types' });
+  }
+  if (eternal || format === 'modern') {
+    cycles.push(
+      { name: 'Fetchlands', reason: 'Can find lands with the right basic land types' },
+      { name: 'Shocklands', reason: 'Fetchable duals' },
+    );
+  }
+  if (format === 'pioneer') {
+    cycles.push(
+      { name: 'Painlands', reason: 'Immediate access' },
+      { name: 'Checklands', reason: 'Untapped mid-game' },
+    );
+  }
+  return cycles;
+}
+
+export function generateLandRecommendations(
   params: ManaBaseParams,
   colorDistribution: Record<string, number>
-): Promise<ManaBaseRecommendations> {
+): ManaBaseRecommendations {
   const { format, budget, color_requirements, special_requirements } = params;
   const colors = [...new Set(color_requirements.split(''))];
 
+  if (Object.hasOwn(colorDistribution, 'C') && !colors.includes('C')) colors.push('C');
   const recommendations: ManaBaseRecommendations = {
     basics: [],
     duals: [],
@@ -159,6 +200,15 @@ export async function generateLandRecommendations(
         reason: `Primary ${color} source`,
       });
     }
+  }
+
+  const utilityCount = colorDistribution.utility || 0;
+  if (utilityCount > 0 && special_requirements.includes('utility_lands')) {
+    recommendations.utility.push({
+      name: 'Utility Lands',
+      count: utilityCount,
+      reason: 'Additional value',
+    });
   }
 
   if (colors.length > 1) {
@@ -178,52 +228,40 @@ export async function generateLandRecommendations(
       return recommendations;
     }
 
-    const dualCycles: DualCyclePlan[] = [];
-
-    if (format === 'legacy' || format === 'vintage') {
-      if (budget === 'no_limit' || budget === 'expensive') {
-        dualCycles.push({
-          name: 'Original Dual Lands',
-          reason: 'Untapped duals with basic land types',
-        });
-      }
-    }
-
-    if (format === 'modern' || format === 'legacy' || format === 'vintage') {
-      dualCycles.push({
-        name: 'Fetchlands',
-        reason: 'Can find lands with the right basic land types',
-      });
-
-      dualCycles.push({
-        name: 'Shocklands',
-        reason: 'Fetchable duals',
-      });
-    }
-
-    if (format === 'pioneer') {
-      dualCycles.push({
-        name: 'Painlands',
-        reason: 'Immediate access',
-      });
-
-      dualCycles.push({
-        name: 'Checklands',
-        reason: 'Untapped mid-game',
-      });
-    }
-
-    recommendations.duals = distributeCycleCounts(dualCount, dualCycles, 4);
-  }
-
-  const utilityCount = colorDistribution.utility || 0;
-  if (utilityCount > 0 && special_requirements.includes('utility_lands')) {
-    recommendations.utility.push({
-      name: 'Utility Lands',
-      count: utilityCount,
-      reason: 'Additional value',
-    });
+    recommendations.duals = distributeCycleCounts(dualCount, getDualCycles(format, budget), 4);
   }
 
   return recommendations;
+}
+
+// Replace off-color basics with flexible slots until each source target
+// is feasible. The slots still need actual lands with the right color coverage.
+export function allocateSources(params: ManaBaseParams, count: number, weights: Record<string, number>,
+  requirements: { colors: string; target: number }[]) {
+  if (params.color_intensity) return calculateColorDistribution(params, count);
+  const colors = [...params.color_requirements];
+  if (weights.C && !colors.includes('C')) colors.push('C');
+  const intensity = Object.fromEntries(colors.map(color => [color, weights[color] ?? 0]));
+  const distribution = calculateColorDistribution({
+    ...params, color_requirements: colors.join(''),
+    color_intensity: colors.some(color => intensity[color]) ? intensity : undefined,
+  }, count);
+  if (colors.length > 1) reserveFixing(distribution, colors, requirements);
+  return distribution;
+}
+
+function reserveFixing(distribution: Record<string, number>, colors: string[],
+  requirements: { colors: string; target: number }[]) {
+  for (const need of requirements) {
+    const eligible = colors.filter(color => need.colors.includes(color));
+    if (!eligible.length) continue;
+    const basics = eligible.reduce((sum, color) => sum + distribution[color], 0);
+    while (basics + distribution.dual < need.target) {
+      const donor = colors.filter(color => !eligible.includes(color) && distribution[color] > 0)
+        .sort((a, b) => distribution[b] - distribution[a])[0];
+      if (!donor) break;
+      distribution[donor]--;
+      distribution.dual++;
+    }
+  }
 }
