@@ -41,7 +41,7 @@ export class CardDatabaseResource {
   readonly uri = BULK_URI;
   readonly uriTemplate = BULK_URI + '/{snapshot}/{page}';
   readonly name = 'Card Database';
-  readonly description = 'Daily Scryfall Oracle card snapshot with a curated field projection. Follow next_page while has_more is true. Restart at card-database://bulk if the snapshot changes.';
+  readonly description = 'Scryfall Oracle card snapshot with a curated field projection. Reads check for updates when the daily interval expires. Follow next_page while has_more is true. Restart at card-database://bulk if the snapshot changes.';
   readonly mimeType = 'application/json';
 
   private lastUpdateCheck = 0;

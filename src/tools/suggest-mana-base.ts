@@ -41,7 +41,7 @@ export class SuggestManaBaseTool {
       commander: commanderInput,
       deck_list: {
         type: 'string', maxLength: MAX_DECK_LIST_BYTES,
-        description: 'Optional Commander list for automatic source targets and full-library casting odds. Mark commanders and use exact names.'
+        description: 'Partial or complete list for a 100-card Commander plan. Mark commanders or supply colors. Use exact names or printings. Casting odds require a full library.'
       },
       color_requirements: {
         type: 'string',
@@ -51,7 +51,7 @@ export class SuggestManaBaseTool {
         type: 'integer',
         minimum: 40,
         maximum: 250,
-        description: 'Total deck size. Defaults to 100 for Commander and Brawl and 60 for other formats.'
+        description: 'Target deck size. Defaults to 100 for Commander and Brawl and 60 for other formats. With deck_list, use 100 and Commander only.'
       },
       format: {
         type: 'string',

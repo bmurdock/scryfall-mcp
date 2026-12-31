@@ -47,7 +47,7 @@ export class GetCardPricesTool {
       },
       include_alternatives: {
         type: 'boolean',
-        description: 'Include lower- and higher-priced same-type, same-mana-value candidates; not verified upgrades',
+        description: 'Include lower- and higher-priced candidates of the same type and mana value in text only. Comparison failures and retry guidance also appear in text. Verify suitability before substituting.',
         default: false
       }
     },

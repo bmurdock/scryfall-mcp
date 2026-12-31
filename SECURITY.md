@@ -1,6 +1,6 @@
 # Security Policy
 
-## Supported Scope
+## Supported scope
 
 This project is intended to safely expose Scryfall-backed data and MTG helper workflows through MCP. Security-sensitive areas include:
 
@@ -12,7 +12,7 @@ This project is intended to safely expose Scryfall-backed data and MTG helper wo
 
 ## HTTP deployment
 
-Use the default HTTP listener only for direct local access. For remote access, follow the [authenticated gateway setup](README.md#chatgpt-app-development). A loopback address can still receive requests relayed by a tunnel. Authenticate callers at the edge and protect both the MCP and health endpoints. Forwarding headers can be absent or rewritten, so they cannot establish whether a request is trusted.
+Use the default HTTP listener only for direct local access. For remote access, follow the [authenticated gateway setup](README.md#chatgpt-plugins). A loopback address can still receive requests relayed by a tunnel. Authenticate callers at the edge and protect both the MCP and health endpoints. Forwarding headers can be absent or rewritten, so they cannot establish whether a request is trusted.
 
 ## Reporting
 
@@ -20,7 +20,7 @@ Please do not include vulnerability details, reproduction steps, or proof-of-con
 
 Use GitHub private vulnerability reporting when it is enabled for this repository. If that option is unavailable, open a minimal public issue asking the maintainer to establish a private reporting channel, without identifying the suspected component or including technical details.
 
-## What To Include
+## What to include in a private report
 
 - a clear description of the issue
 - affected files, functions, or tools
