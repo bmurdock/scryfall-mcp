@@ -13,27 +13,27 @@ The project currently supports:
 ### Tools
 
 - `search_cards`: Run Scryfall card searches with paging, sorting, and optional price filtering.
-- `get_card`: Fetch one card by name, set/collector number, or Scryfall ID.
-- `get_card_prices`: Return price data with optional format context and alternatives.
+- `get_card` looks up a name, set/collector number or Scryfall ID. Set `include_rulings: true` for official Wizards rulings.
+- `get_card_prices`: Return current quotes with optional format context and alternatives. Older clients can still pass `include_history` and receive an availability notice. No historical data is fetched.
 - `random_card`: Get a random card with optional filters.
 - `search_sets`: Search and filter Magic sets.
 - `query_rules`: Search the local comprehensive rules file with context.
 - `build_scryfall_query`: Convert natural language into an explainable Scryfall query.
-- `search_format_staples`: Search format-legal candidates using disclosed price and ordering heuristics, not tournament metagame data.
-- `search_alternatives`: Find candidates using price, type, and mana-value heuristics. Cheaper candidates cost at most 80% of the target price. Upgrade candidates cost at least 120%. Caller-supplied price bounds can narrow either search. Both comparisons require a target USD price. Verify that a candidate fills the intended role before treating it as a functional replacement.
-- `find_synergistic_cards`: Find synergy pieces for a card, theme, or archetype. A card with a colorless identity defaults to colorless candidates.
+- `search_format_staples` ranks a sample of format-legal candidates by role fit, mana cost and versatility. These are heuristics. The tool has no tournament results.
+- `search_alternatives` uses type, mana value and detected roles by default. Cheaper candidates cost at most 80% of the target USD price. Upgrade candidates cost at least 120%. Explicit price bounds can narrow either search. Compare targets, costs and restrictions before choosing a replacement.
+- `find_synergistic_cards` finds candidates for a card, theme or archetype. Results show the supporting query and reasoning.
 - `batch_card_analysis`: Analyze multiple cards for legality, prices, synergy, or composition. Legality suggestions account for restricted-card copy limits. Price categories use the selected currency.
 - `validate_brawl_commander`: Check Brawl and Standard Brawl commander eligibility, format legality, and Arena availability. Arena availability is checked across printings of the same Oracle card. Eligible types include legendary Vehicles and legendary Spacecraft with a power/toughness box.
-- `analyze_deck_composition`: Evaluate deck lists for curve, colors, and structural issues.
-- `suggest_mana_base`: Recommend land counts and fixing packages from color requirements.
+- `analyze_deck_composition` reports active cards, nonland curve, role counts, potential interactions, Scryfall Game Changers and current nonfoil USD estimates.
+- `suggest_mana_base` estimates land counts and fixing from color requirements, a commander or a Commander list. Lookups for priced lands are opt-in.
 - `show_card_search`: Render a ChatGPT Apps widget for visual Scryfall card search results.
 
 ### Structured results
 
-MCP clients can read `outputSchema` from `tools/list` and `structuredContent` from successful calls to `get_card`, `search_cards`, `show_card_search`, `random_card`, `get_card_prices`, `search_sets`, `query_rules`, `build_scryfall_query`, and `validate_brawl_commander`. Text content remains available. Check `isError` before reading structured fields. A valid search with no matches returns an empty list.
+All 15 tools publish an `outputSchema` in `tools/list` and return `structuredContent` alongside text on success. Check `isError` first. Valid searches with no matches return empty lists. Deckbuilding tools include `warnings` and `recommendations` so clients can distinguish partial information from a complete result.
 
 - `search_cards` also accepts `format: "json"` to serialize the same object into text. Use `include_multilingual: true` and `unique: "prints"` together to see localized printings. Card results include Scryfall `id`, `scryfall_uri`, `set`, `collector_number`, `lang`, and, when supplied, `oracle_id` and `printed_name`. The structured `legalities` map preserves banned and unavailable statuses. Human-readable lists of playable formats include legal and restricted entries.
-- `get_card` accepts 3–8 alphanumeric characters in `set`. For an exact printing, pass a Scryfall ID or a set and collector number such as `plg25/1`. A selected face retains its printing ID. The default view includes both faces’ text and printed costs when present.
+- `get_card` accepts 3–8 alphanumeric characters in `set`. For an exact printing, pass a Scryfall ID or a set and collector number such as `plg25/1`. A selected face retains its printing ID. The default view includes both faces’ text and printed costs when present. The `fuzzy` flag and a text notice identify a name substitution. Optional `rulings` include up to one page of official entries for the resolved printing. Check `status` for `complete`, `partial`, `rate_limited` or `unavailable`. A failed rulings lookup preserves the card.
 - `build_scryfall_query` reports `generated`, `partial`, or `unrecognized` in `status`. Review `unmatched` before using a partial interpretation. The `tested` flag records whether Scryfall returned a result count.
 
 ### Resources
@@ -143,7 +143,7 @@ The documented `npm run dev*`, `npm start`, and `npm run inspector` commands pre
 
 ```bash
 npm run lint
-npm run type-check
+npm run type-check  # checks source and tests without emitting files
 npm test
 npm run test:coverage
 ```
@@ -208,7 +208,7 @@ Operational notes:
 - Search price bounds apply to the complete query, including all `OR` branches. Search inputs support mana-symbol braces, split-card separators, Unicode names, and the Scryfall self-reference operator (`o:~`). Tabs and line breaks can separate query terms. A first-page Scryfall search returning `404/not_found` produces a successful empty list for search consumers.
 - `build_scryfall_query` keeps the primary query and the `search_cards` example aligned. `optimize_for` prioritizes optional suggestions. Broader and narrower searches are labeled alternatives. Structured `format` and `price_budget` filters apply to every suggestion. `max_results` is an integer from 1 through 175 and sets the example's page size. It can trigger a narrower suggestion without changing primary eligibility.
 - Query testing is off by default. With `test_query: true`, the tool tests a recognized primary query and at most one visible alternative after zero or unusually many matches. Counts and unavailable verification are reported separately. Set `include_alternatives: false` to test only the primary query. Parsing confidence is a heuristic about interpretation.
-- A partial interpretation names unrecognized words and skips automatic testing and the runnable example. Unsupported exclusions or ambiguous alternatives such as “red creatures or blue instants” ask for clarification. Use `search_cards` with explicit grouping for those requests.
+- A partial interpretation normally skips testing and the runnable example. A short positive phrase with a recognized keyword, such as “creatures with ninjutsu” or “black or red cards that give creatures infect”, can use an explicitly labeled Oracle-text fallback. `test_query: true` can test that one query while preserving format and budget. Review the matches for false positives. Ambiguous alternatives, exclusions and preferences never trigger this fallback.
 - “Green creature spells under $5” becomes `c:g t:creature is:spell usd<5`. “Permanent spells” combines `is:spell` with `is:permanent`, which includes battles. The counterspell role in `search_format_staples` uses Scryfall’s `function:counterspell` tag.
 - “Non-legendary creatures” excludes `t:legendary`. “Mono-red or mono-blue” means `(c=r OR c=u)`. “Mana value between 2 and 4” includes both endpoints. “Power 3+” means `pow>=3`.
 - Numeric price constraints require monetary context such as `$`, `€`, `tix` or `price`. “Under” and “over” are strict. “At most” and “at least” include the boundary. “Between $20 and $5” covers $5 through $20. Qualitative terms such as “budget” use an estimated threshold when no amount is given.
@@ -218,9 +218,9 @@ Operational notes:
 - In “power 4 and toughness at least 1 and at most 3”, both bounds apply to toughness. “Power 3 and under” includes 3. “Power at least 3, $5 or less” keeps both the power minimum and the price ceiling. “Without instants or sorceries” excludes both types.
 - With `format: "modern"`, “cards, preferably blue” searches for Modern-legal cards and suggests a blue subset. A structured `price_budget` can also supply the required filter.
 - `find_synergistic_cards` counts eligible cards once across printings, excludes the focus card, and groups results by the search that found them. It tries up to 15 primary queries and, for a theme with no eligible matches, up to 6 fallback queries. With `synergy_type: "theme"`, a fuzzy match to a different card name cannot set the deck’s colors. It contributes Oracle-derived queries only if the requested theme has no eligible hits. An explicit `color_identity` takes precedence.
-- Deck composition includes the Arena Deck and Commander sections and skips Sideboard and Companion. Each card contributes to every applicable type in the breakdown. Land advice counts each card once if its front is a land or it has a playable modal land back. Transforming into a land does not count as a land drop. Curve advice uses the nonland average mana value. Displayed curves include lands, and batch analysis groups all mana values of seven or more into one `7+` bucket.
+- Both deck and batch spell curves exclude front-face lands and group mana values of seven or more as `7+` in text. A spell with a modal land back contributes to the curve and to playable land sources. A land reached only by transforming does not count as a land drop. The type breakdown includes each applicable type once per copy.
 - Synergy searches examine Oracle text across faces and show the query behind each candidate. Extra upkeeps can repeat drawbacks. Check the conditions and timing before using a suggestion. An unsupported pattern, a failed search, and a search with no results have distinct messages.
-- Batch composition counts each card once on the mana curve and reports color symbols across printed costs. For a modal double-faced card these include both alternatives. The symbol count can exceed the mana required for one cast. Reversible printings repeat one card’s characteristics, so the tool counts their cost once.
+- Batch composition reports color symbols across printed costs. For a modal double-faced card these include both alternatives. The symbol count can exceed the mana required for one cast. Reversible printings repeat one card’s characteristics, so the tool counts their cost once.
 - Brawl guidance uses `f:brawl game:arena` for 100 cards or `f:standardbrawl game:arena` for 60 cards. For a commander with no colors in its identity, see the basic-land exception in `query_rules` under `903.12e`. Standard mana suggestions reserve slots for fixing and supply a color- and format-filtered search so players can check the current card pool.
 - Scryfall API calls are globally serialized by the shared rate limiter. Batch tools may schedule multiple local lookups, but upstream Scryfall request completion remains one-at-a-time by design.
 - The minimum interval between request starts is 100 ms for general API endpoints and 500 ms for `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`. Set `RATE_LIMIT_MS` higher to slow requests further.
@@ -240,7 +240,7 @@ Operational notes:
 - Cancelling an MCP tool, prompt, or resource read stops its queued Scryfall work. A lookup or resource read shared with another active caller continues until that caller completes or cancels. Bulk resource cancellation stops the stream and cleans up the incomplete snapshot; shutdown waits for active bulk rebuild cleanup.
 - The stdio server shuts down when its client closes input. Malformed HTTP URLs or Host headers return HTTP 400 without terminating the server.
 - Prompt validation errors use the MCP invalid-parameters error code. `analyze_card` preserves the requested format’s status, including restricted, banned, illegal and unknown cards. `build_deck` reports the card's `banned` or `not_legal` status and identifies formats with no legality information. Upstream prompt errors include safe status or retry information.
-- `suggest_mana_base` defaults to 100 cards for Commander and Brawl and 60 for Standard Brawl and the other supported formats. You can supply `deck_size` explicitly. The tool returns heuristic land counts and cycle categories. Verify individual cards for legality and color compatibility. All allocated slots are included, with a generic fixing category when no specific cycle is available. Special land requirements are currently unsupported and nonempty `special_requirements` inputs return a validation error.
+- `suggest_mana_base` defaults to 100 cards for Commander and Brawl and 60 for Standard Brawl and the other supported formats. `deck_size` overrides the default. Set `special_requirements: ["utility_lands"]` to reserve about 5% of the land slots for utility. Other special requirements return a validation error.
 - Deck-scale tools may return partial analysis or an explicit retry-after message when Scryfall throttles the underlying card lookups.
 - An in-flight MCP POST keeps its session alive. The idle interval (`HTTP_SESSION_IDLE_MS`) starts again when the last POST finishes. A standalone GET event stream can expire after this interval. Cleanup checks run every `HTTP_SESSION_CLEANUP_INTERVAL_MS`.
 - Requests with expired or unknown HTTP session IDs return 404; clients recover by initializing a new session without the old ID. Requests missing a required session ID return 400.
@@ -252,6 +252,38 @@ Example local HTTP startup:
 ```bash
 HTTP_HOST=127.0.0.1 HTTP_PORT=3000 npm run start:http
 ```
+
+## Deckbuilding
+
+### Commander and candidate searches
+
+Pass an exact `commander` name or printing to `search_format_staples`, `search_alternatives`, `find_synergistic_cards` or `suggest_mana_base`. This defaults the format to Commander and supplies the deck’s color identity. Brawl and Standard Brawl also accept this option. A narrower `color_identity` (or `color_requirements` for mana) must fit that identity. A failed commander lookup stops the request. This supplies color context only. Use `validate_brawl_commander` for eligibility.
+
+Without a commander, synergy and alternative searches infer colors from the focus or target only in Commander and Brawl formats. An explicit color filter takes precedence. Colorless uses `C`. A commander can also serve as the synergy focus.
+
+- Staple tiers rank a sample of up to 175 cards. Commander uses EDHREC order for that sample. Other ranked formats start with recent releases. The budget tier uses the lower of $5 and `max_price`. The fringe tier orders by name.
+- Alternatives prioritize the first recognized role and overlapping removal targets. A missing role falls back to type and mana value. Set `preserve_function: false` to skip these restrictions.
+- Synergy and key-card explanations use Oracle text and distinct potential partners. Multiple printings and extra copies of one card do not add partners. `synergy_type: "combo"` searches for complementary effects. Check timing, costs and restrictions before assuming a loop works.
+
+### Deck imports and cost
+
+Use one card per line. The parser accepts plain lists and Arena, Moxfield and Archidekt text exports. `sections` preserves commander, mainboard, sideboard, companion and maybeboard rows with line numbers, tags and annotations. Only commanders and mainboard cards contribute to analysis. Mark partners on separate lines under `Commanders`. A set without a collector number produces a line diagnostic and a name-based estimate.
+
+Review `diagnostics`, `unresolved` and `warnings` before acting on a report. Unresolved or fuzzy matches suppress deck recommendations and reprint searches. Role counts are estimated and may overlap. `game_changers` lists only active, exactly resolved cards flagged by Scryfall. Missing flags are left unknown. The report does not assign a power level or bracket.
+
+`pricing.known_total` covers copies with usable nonfoil USD quotes. It is `null` when none are priced. Missing, stale, unresolved and fuzzy copies are excluded. An incomplete subtotal can establish that a deck is over `budget_usd`. Otherwise its budget status stays unknown until pricing is complete.
+
+Set `budget_usd` for the active deck or `max_card_price` per copy. If a limit is exceeded and a format is provided, the tool can check cheaper, format-legal paper printings of **the same card**. `swap_limit` defaults to 3 entries, accepts 0–5 and disables searches at 0. The result includes printing evidence and savings for the requested quantities. Import diagnostics also disable these searches. The submitted list stays unchanged.
+
+### Mana estimates
+
+A color-only request such as `{"color_requirements":"BR","format":"commander"}` needs no network access. A `commander` or a `deck_list` requires card lookups. For Commander lists, mark the commanders or provide the colors. Use exact names or printings. Partial lists can show mana symbol counts, source requirements and shortfalls.
+
+For a 100-card Commander deck with one marked commander and known spell mana values, the analyzer and planner adapt [Frank Karsten’s land estimate](https://www.tcgplayer.com/content/article/How-Many-Lands-Do-You-Need-in-Your-Deck-An-Updated-Analysis/cd1c1a24-d439-4a8e-b369-b936edb0b38a/). The planner also accepts `average_cmc` and `cheap_draw_ramp_count` for the 99. The estimate uses `31.42 + 3.13 × average_cmc − 0.28 × cheap_draw_ramp_count`. Each cheap draw or ramp spell counts once. Inferred counts include one-mana cycling. Spell-front modal lands receive a fractional credit of 0.74 for mythics or 0.38 otherwise. Round the result to 30–50 dedicated lands. Without those inputs, the planner uses its strategy estimate.
+
+Source targets aim for 90% availability of the required symbols in isolation. For a full library of 99 cards, or 98 with partners, 4,096 reproducible simulations estimate whether lands can pay each supported front-face cost on turns 1–7. They assume the spell is available, a seven-card hand, one draw per turn and optimal land sequencing. They distinguish colorless, generic and two-color hybrid costs. They exclude mulligans, ramp, fetching, spending restrictions and alternate costs. Review `omitted_spells` and `assumptions` for limitations.
+
+Only `named_lands: true` enables up to two searches for priced paper Commander lands. The per-land USD ceilings are $5 for `budget`, $15 for `moderate`, $50 for `expensive` and uncapped for `no_limit`. An optional `max_price` can lower that ceiling. Check `land_pricing.unfilled_slots` before using the subtotal. If no slots have quotes, `known_usd` is `null`.
 
 ## Example Tool Calls
 
@@ -295,15 +327,29 @@ HTTP_HOST=127.0.0.1 HTTP_PORT=3000 npm run start:http
 }
 ```
 
-For commander-like workflows, pass `color_identity` when the focus is a theme rather than a resolvable card. When the focus resolves to a card, the tool infers that card's color identity and filters final results by requested legality, Arena availability, and color identity.
+For a theme, supply `color_identity` or `commander` to control deck colors. Synergy results respect the requested format, Arena availability and color identity.
 
 ### `analyze_deck_composition`
 
 ```json
 {
-  "deck_list": "4 Lightning Bolt\n4 Monastery Swiftspear\n20 Mountain",
+  "deck_list": "Deck\n4 Lightning Bolt (M11) 149 #Burn\n4 Monastery Swiftspear\n20 Mountain\nSideboard\n2 Abrade",
   "format": "modern",
-  "strategy": "aggro"
+  "strategy": "aggro",
+  "budget_usd": 25,
+  "swap_limit": 1
+}
+```
+
+### `suggest_mana_base`
+
+```json
+{
+  "commander": "Krenko, Mob Boss",
+  "budget": "budget",
+  "named_lands": true,
+  "max_price": 2,
+  "special_requirements": ["utility_lands"]
 }
 ```
 
@@ -351,6 +397,10 @@ Current source-of-truth docs:
 - [CONTRIBUTING.md](./CONTRIBUTING.md)
 - [SECURITY.md](./SECURITY.md)
 - [SCRYFALL_COMPLIANCE.md](./SCRYFALL_COMPLIANCE.md)
+
+## Credits
+
+The structured tool contracts, optional rulings, deckbuilding improvements and regression tests adapt work from [Principe1218’s fork](https://github.com/Principe1218/scryfall-mcp-deckbuilding/tree/b4b03a6921afb3a57d8b70f4896f4d1cefe81c4b).
 
 ## License
 

@@ -17,6 +17,8 @@ The default `User-Agent` is `ScryfallMCPServer/<APP_VERSION>`, derived from `src
 - Enforces at least 100 ms between general API request starts, including when `RATE_LIMIT_MS` is configured below 100.
 - Enforces a 500 ms minimum interval for Scryfall's documented 2/sec endpoints: `/cards/search`, `/cards/named`, `/cards/random`, and `/cards/collection`.
 - Sends up to 75 uncached names per [collection request](https://scryfall.com/docs/api/cards/collection) as a JSON POST through the shared client. Returned names and face names identify matches. Only explicit misses can trigger a fuzzy fallback.
+- Named Commander land recommendations require `named_lands: true` and use at most two card searches. Budget reprint suggestions check up to five entries only when a price constraint is exceeded and a format is supplied. Both use the shared search cache and queue.
+- `get_card` requests [rulings](https://scryfall.com/docs/api/rulings) only with `include_rulings: true`. It uses the general queue for at most one page per lookup. A 429 releases queued optional rulings requests with retry guidance. Required requests retain the shared cooldown.
 - After a `429`, the shared limiter waits at least 30 seconds across API endpoints. A longer `Retry-After` extends this window. Missing, invalid, or shorter values retain the 30-second minimum.
 - Tracks repeated failures and uses a circuit-breaker path to avoid hammering an unhealthy upstream.
 - Treats direct bulk file downloads from Scryfall file origins separately from ordinary API traffic.
@@ -26,7 +28,7 @@ The default `User-Agent` is `ScryfallMCPServer/<APP_VERSION>`, derived from `src
 Current cache durations in code:
 
 - Card searches cache each upstream page for 30 minutes. Overlapping result windows share the same page and in-flight request when the final URL matches.
-- card details: 24 hours
+- Card details and optional rulings pages use separate cache keys with a 24-hour lifetime. Rulings use the resolved printing UUID and share in-flight requests. Failed and malformed responses are not cached.
 - Card prices have a six-hour lifetime across quotes, alternative targets, batch pricing and deck analysis. Detail and prompt output suppress older quotes. Exact and fuzzy lookups have distinct cache keys.
 - set-model data and normal refresh cadence: 1 week
 - Serialized set snapshots and their underlying fallback data remain available for up to 4 weeks, subject to cache capacity.
