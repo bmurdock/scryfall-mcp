@@ -185,6 +185,7 @@ export class ScryfallMCPServer {
         }
         return result;
       } catch (error) {
+        if (extra?.signal?.aborted && error === extra.signal.reason) throw error;
         const toolError =
           error instanceof Error
             ? new ToolExecutionError(name, error, undefined, requestId)

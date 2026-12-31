@@ -15,11 +15,34 @@ const printingFields = ['id', 'name', 'lang', 'set', 'collector_number', 'scryfa
 export const cardOutput = {
   type: 'object',
   properties: {
-    ...printing, type_line: text, mana_cost: text, oracle_text: text, power: text, toughness: text,
+    ...printing, fuzzy: flag, type_line: text, mana_cost: text, oracle_text: text, power: text, toughness: text,
     rarity: text, set_name: text, arena_id: integer, prices, price_fetched_at: text, legalities,
     image_url: text, color_identity: strings, games: strings,
   },
   required: [...printingFields, 'type_line', 'set_name', 'rarity', 'prices', 'legalities'],
+} satisfies Tool['outputSchema'];
+
+export const cardDetailOutput = {
+  ...cardOutput,
+  required: [...cardOutput.required, 'fuzzy'],
+  properties: {
+    ...cardOutput.properties,
+    rulings: {
+      type: 'object',
+      properties: {
+        status: { enum: ['complete', 'partial', 'rate_limited', 'unavailable'] },
+        url: text, retry_after_seconds: integer, message: text,
+        entries: {
+          type: 'array', items: {
+            type: 'object',
+            properties: { source: { const: 'wotc' }, published_at: text, comment: text },
+            required: ['source', 'published_at', 'comment'],
+          },
+        },
+      },
+      required: ['status', 'entries', 'message'],
+    },
+  },
 } satisfies Tool['outputSchema'];
 
 export const searchOutput = {

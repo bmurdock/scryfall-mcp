@@ -70,7 +70,7 @@ describe('Under-Covered User-Facing Tools', () => {
       expect(text).toContain('Omnath, Locus of All: USD 14.00');
     });
 
-    it('explains when price data is unavailable for alternative comparisons', async () => {
+    it.each([null, '0.00', '-1', 'invalid', 'Infinity'])('skips comparisons for unusable USD quote %s', async usd => {
       const mockClient = {
         getCard: vi.fn().mockResolvedValue({
           id: 'mystery-id',
@@ -78,7 +78,7 @@ describe('Under-Covered User-Facing Tools', () => {
           mana_cost: '{3}',
           cmc: 3,
           type_line: 'Artifact',
-          prices: { usd: null },
+          prices: { usd },
           legalities: { commander: 'legal' }
         }),
         searchCards: vi.fn()

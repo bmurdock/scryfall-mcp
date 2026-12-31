@@ -1,5 +1,5 @@
 import type { ScryfallClient } from './scryfall-client.js';
-import type { ScryfallCard } from '../types/scryfall-api.js';
+import type { Prices, ScryfallCard } from '../types/scryfall-api.js';
 import { CACHE_DURATIONS, ScryfallAPIError } from '../types/mcp-types.js';
 import { SET_NUMBER } from '../utils/card-identity.js';
 
@@ -48,6 +48,21 @@ export function priceObservation(card: ScryfallCard) {
     fetchedAt: fetched === undefined ? undefined : new Date(fetched).toISOString(),
     expired: fetched !== undefined && Date.now() - fetched >= CACHE_DURATIONS.card_prices,
   };
+}
+
+export function currentQuote(card: ScryfallCard, currency: string): string | undefined {
+  const label = card.prices?.[currency as keyof Prices];
+  if (!label || !/^\d+(?:\.\d{1,2})?$/.test(label) || priceObservation(card).expired) return;
+  const price = Number(label);
+  if (Number.isFinite(price) && price > 0) return label;
+}
+
+// Leave headroom for the deck analyzer's 10,000-copy limit.
+export function usdCents(card: ScryfallCard): number | undefined {
+  const usd = currentQuote(card, 'usd');
+  if (!usd) return;
+  const cents = Math.round(Number(usd) * 100);
+  if (cents > 0 && Number.isSafeInteger(cents * 10_000)) return cents;
 }
 
 /** Use the same lookup mode and freshness policy for a named quote and its comparisons. */

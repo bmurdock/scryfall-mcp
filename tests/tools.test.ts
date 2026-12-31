@@ -1054,6 +1054,34 @@ describe('MCP Tools', () => {
       tool = new GetCardPricesTool(mockScryfallClient);
     });
 
+    it('advertises only current quote and comparison inputs', () => {
+      expect(new Set(Object.keys(tool.inputSchema.properties))).toEqual(new Set([
+        'card_identifier', 'currency', 'format_context', 'include_alternatives'
+      ]));
+    });
+
+    it('retains the unavailable-history notice for legacy clients', async () => {
+      mockScryfallClient.getCard.mockResolvedValue({ name: 'Opt', prices: { usd: '0.05' }, legalities: {} });
+      const result = await tool.execute({ card_identifier: 'Opt', include_history: true });
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toContain('Price history is not available');
+      expect(mockScryfallClient.searchCards).not.toHaveBeenCalled();
+    });
+
+    it('does not compare against malformed quotes from a search page', async () => {
+      mockScryfallClient.getCard.mockResolvedValue({ name: 'Opt', type_line: 'Instant', prices: { usd: '1.25' } });
+      mockScryfallClient.searchCards.mockResolvedValue({
+        data: [
+          { name: 'Malformed low', prices: { usd: '0.50x' } },
+          { name: 'Malformed high', prices: { usd: '9.50x' } },
+          { name: 'Valid comparison', prices: { usd: '1.00' } },
+        ],
+      });
+      const result = await tool.execute({ card_identifier: 'Opt', include_alternatives: true });
+      expect(result.content[0].text).toContain('Valid comparison');
+      expect(result.content[0].text).not.toContain('Malformed');
+    });
+
     it('should normalize currency and format context inputs', async () => {
       mockScryfallClient.getCard.mockResolvedValue({
         id: 'test-id',

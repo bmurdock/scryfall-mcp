@@ -22,3 +22,9 @@ export function cardManaCost(card: ScryfallCard): string {
   if (['transform', 'flip', 'reversible_card'].includes(card.layout)) return faces[0]?.mana_cost ?? '';
   return faces.map(face => face.mana_cost).filter(Boolean).join(' // ');
 }
+
+export const extractPrimaryCardType = (typeLine: string): string | null => {
+  const normalized = typeLine.toLowerCase().split('—')[0];
+  const typePriority = ['creature', 'instant', 'sorcery', 'artifact', 'enchantment', 'planeswalker', 'land', 'battle'];
+  return typePriority.find(type => normalized.includes(type)) ?? null;
+};

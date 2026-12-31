@@ -55,6 +55,7 @@ export const GetCardParamsSchema = z.object({
   ).optional(),
   lang: normalizedEnum(SCRYFALL_LANGUAGE_CODES).optional().default("en"),
   face: normalizedEnum(["front", "back"]).optional(),
+  include_rulings: z.boolean().default(false),
   include_image: z.boolean().optional().default(true),
 });
 
@@ -75,7 +76,8 @@ export const GetCardPricesParamsSchema = z.object({
   currency: normalizedEnum(["usd", "eur", "tix"]).optional().default("usd"),
   format_context: normalizedEnum(["standard", "modern", "legacy", "vintage", "commander", "pioneer"]).optional(),
   include_alternatives: z.boolean().optional().default(false),
-  include_history: z.boolean().optional().default(false),
+  // Accept legacy calls and explain the limitation without advertising a history option.
+  include_history: z.boolean().optional(),
 });
 
 export const RandomCardParamsSchema = z.object({

@@ -36,6 +36,10 @@ describe('structured tool results through the MCP SDK', () => {
     Object.assign((server.appServer as unknown as { scryfallClient: object }).scryfallClient, {
       getCard: async ({ lang, identifier }: { lang?: string; identifier: string }) =>
         identifier === 'sld/1544' ? reversible : lang === 'de' ? translated : bolt,
+      getRulings: async (id: string) => ({
+        url: 'https://api.scryfall.com/cards/' + id + '/rulings', has_more: false,
+        entries: [{ source: 'wotc', published_at: '2025-01-01', comment: 'Example ruling.' }],
+      }),
       getRandomCard: async () => bolt,
       searchCards: async ({ query }: { query: string }) => {
         const data = query === 'nomatches' ? [] : query === 'layout:reversible_card' ? [reversible] : [bolt, translated];
@@ -107,6 +111,10 @@ describe('structured tool results through the MCP SDK', () => {
       ['random_card', {}, { id: 'bolt-en' }],
       ['search_cards', { query: 'nomatches' }, { cards: [], has_more: false, total_cards: 0 }],
       ['show_card_search', { query: 'bolt' }, { totalCards: 2 }],
+      ['get_card', { identifier: bolt.name, lang: 'de', include_rulings: true }, {
+        id: 'bolt-de', rulings: { status: 'complete', url: 'https://api.scryfall.com/cards/bolt-de/rulings',
+          entries: [{ source: 'wotc', published_at: '2025-01-01', comment: 'Example ruling.' }] },
+      }],
       ['get_card_prices', { card_identifier: bolt.name }, { id: 'bolt-en', fuzzy: false, prices: { usd: '0.83', eur: null } }],
       ['search_sets', { query: 'm11' }, { sets: [{ code: 'm11' }] }],
       ['search_sets', { query: 'nomatches' }, { sets: [] }],

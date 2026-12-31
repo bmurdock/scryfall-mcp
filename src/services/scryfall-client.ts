@@ -1,4 +1,5 @@
 // HTTP client for Scryfall API
+import { z } from "zod";
 import {
   ScryfallCard,
   ScryfallSearchResponse,
@@ -20,6 +21,17 @@ import {
   CARD_ID, SET_NUMBER, isCardName, matchCollection, recordCardFetch, type CardCacheType, type CollectionResponse,
 } from "./card-lookup.js";
 import { currentRequestSignal, shareRequest, withRequestSignal, type SharedRequest } from "./request-context.js";
+
+const rulingsPage = z.object({
+  object: z.literal("list"),
+  has_more: z.boolean(),
+  data: z.array(z.object({
+    object: z.literal("ruling"),
+    source: z.enum(["wotc", "scryfall"]),
+    published_at: z.iso.date(),
+    comment: z.string().trim().min(1),
+  })),
+});
 
 export interface CardLookupParams {
   identifier: string;
@@ -84,6 +96,7 @@ const COLLECTION_LIMIT = 75;
 export class ScryfallClient {
   private readonly baseUrl = "https://api.scryfall.com";
   private readonly searchApiPageSize = 175;
+  private readonly inFlightRulings = new Map<string, SharedRequest<z.infer<typeof rulingsPage>>>();
   private readonly inFlightCardLookups = new Map<string, SharedRequest<ScryfallCard>>();
   private readonly inFlightCollections = new Map<string, SharedRequest<Map<string, ScryfallCard | null>>>();
   private readonly inFlightSearchPages = new Map<string, SharedRequest<ScryfallSearchResponse>>();
@@ -113,7 +126,7 @@ export class ScryfallClient {
     url: string,
     requestId?: string,
     notFoundResult?: T,
-    jsonBody?: string
+    options: { jsonBody?: string; skipDuringCooldown?: boolean } = {}
   ): Promise<T> {
     const signal = currentRequestSignal();
     signal?.throwIfAborted();
@@ -129,7 +142,7 @@ export class ScryfallClient {
       this.assertCircuitClosed(url, reqId);
 
       try {
-        const { response, data } = await this.fetchJsonResponse<T>(url, jsonBody);
+        const { response, data } = await this.fetchJsonResponse<T>(url, options.jsonBody);
 
         let result = data;
         if (response.status >= 400) {
@@ -155,6 +168,7 @@ export class ScryfallClient {
       }
     }), {
       minIntervalMs: this.getMinimumRequestIntervalMs(url),
+      skipDuringCooldown: options.skipDuringCooldown,
       signal,
     });
   }
@@ -491,6 +505,7 @@ export class ScryfallClient {
         : undefined;
       const page = await this.makeRequest<ScryfallSearchResponse>(url.href, requestId, emptyPage);
       currentRequestSignal()?.throwIfAborted();
+      for (const card of page.data) recordCardFetch(card);
       this.cache.setWithType(cacheKey, page, "card_search");
       return page;
     });
@@ -516,6 +531,23 @@ export class ScryfallClient {
         this.cache.setWithType(cacheKey, data, cacheType);
         return data;
       }));
+  }
+
+  /** One optional page for the resolved printing. Never follow response-provided URLs. */
+  async getRulings(id: string) {
+    currentRequestSignal()?.throwIfAborted();
+    if (!CARD_ID.test(id)) throw new ScryfallAPIError("Invalid printing ID for rulings", 422);
+    const url = this.baseUrl + "/cards/" + id.toLowerCase() + "/rulings";
+    const cached = this.cache.getWithStats<z.infer<typeof rulingsPage>>(url);
+    const page = cached ?? await shareRequest(this.inFlightRulings, url, async () => {
+      const response = await this.makeRequest(url, undefined, undefined, { skipDuringCooldown: true });
+      const parsed = rulingsPage.safeParse(response);
+      if (!parsed.success) throw new ScryfallAPIError("Invalid rulings response", 502);
+      this.cache.setWithType(url, parsed.data, "card_details");
+      return parsed.data;
+    });
+    const entries = page.data.filter(row => row.source === "wotc");
+    return { entries, url, has_more: page.has_more };
   }
 
   /** Yield cache hits first so a later throttle can preserve partial deck results. */
@@ -545,7 +577,7 @@ export class ScryfallClient {
         const names = group.map(key => pending.get(key)![0].trim());
         const body = JSON.stringify({ identifiers: names.map(name => ({ name })) });
         const response = await this.makeRequest<CollectionResponse>(
-          this.baseUrl + "/cards/collection", undefined, undefined, body);
+          this.baseUrl + "/cards/collection", undefined, undefined, { jsonBody: body });
         currentRequestSignal()?.throwIfAborted();
         if (!Array.isArray(response?.data) || (response.not_found !== undefined && !Array.isArray(response.not_found))) {
           throw new ScryfallAPIError("Invalid Scryfall collection response", 502);
@@ -779,6 +811,7 @@ export class ScryfallClient {
    * Cleanup resources
    */
   destroy(): void {
+    this.inFlightRulings.clear();
     this.inFlightCardLookups.clear();
     this.inFlightCollections.clear();
     this.inFlightSearchPages.clear();

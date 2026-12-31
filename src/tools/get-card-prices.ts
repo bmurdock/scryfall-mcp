@@ -1,4 +1,4 @@
-import { cardManaValue, cardTypeLine } from '../utils/card-faces.js';
+import { cardManaValue, cardTypeLine, extractPrimaryCardType } from '../utils/card-faces.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { validateGetCardPricesParams } from '../utils/validators.js';
 import { formatCardPrices, formatPrinting } from '../utils/formatters.js';
@@ -8,25 +8,16 @@ import {
   ValidationError,
   RateLimitError 
 } from '../types/mcp-types.js';
-import { MagicFormat, Prices, ScryfallCard } from '../types/scryfall-api.js';
+import { MagicFormat, ScryfallCard } from '../types/scryfall-api.js';
 import { excludeLogicalCardFromQuery, isSameLogicalCard } from '../utils/card-identity.js';
 import { currentRequestSignal } from '../services/request-context.js';
-import { resolveCardName } from '../services/card-lookup.js';
+import { currentQuote, resolveCardName } from '../services/card-lookup.js';
 
 function unavailableComparison(category: 'Lower' | 'Higher', error: unknown): string {
   const retry = error instanceof RateLimitError && error.retryAfter !== undefined
     ? ` Retry after ${error.retryAfter}s.` : '';
   return `\n\n${category}-priced comparisons unavailable.${retry}`;
 }
-
-const getPriceForCurrency = (prices: Prices, currency: string): string | undefined =>
-  prices[currency as keyof Prices] ?? undefined;
-
-const extractPrimaryCardType = (typeLine: string): string | null => {
-  const normalized = typeLine.toLowerCase().split('—')[0];
-  const typePriority = ['creature', 'instant', 'sorcery', 'artifact', 'enchantment', 'planeswalker', 'land', 'battle'];
-  return typePriority.find(type => normalized.includes(type)) ?? null;
-};
 
 /**
  * MCP Tool for retrieving card price information
@@ -58,11 +49,6 @@ export class GetCardPricesTool {
         type: 'boolean',
         description: 'Include lower- and higher-priced same-type, same-mana-value candidates; not verified upgrades',
         default: false
-      },
-      include_history: {
-        type: 'boolean',
-        description: 'Include price trend data (not implemented in Scryfall API)',
-        default: false
       }
     },
     required: ['card_identifier']
@@ -75,8 +61,8 @@ export class GetCardPricesTool {
    */
   private async getAlternatives(card: ScryfallCard, currency: string, format?: MagicFormat): Promise<string> {
     try {
-      const currentPrice = parseFloat(getPriceForCurrency(card.prices, currency) || '0');
-      if (currentPrice === 0) {
+      const currentPrice = Number(currentQuote(card, currency));
+      if (!Number.isFinite(currentPrice) || currentPrice <= 0) {
         return '\n\n**Heuristic price comparisons:** Price data not available for comparison.';
       }
 
@@ -100,11 +86,11 @@ export class GetCardPricesTool {
         });
 
         const cheaperAlternatives = cheaperResults.data.filter(alt => !isSameLogicalCard(alt, card) &&
-          Number.parseFloat(getPriceForCurrency(alt.prices, currency) ?? '') < currentPrice).slice(0, 3);
+          Number(currentQuote(alt, currency)) < currentPrice).slice(0, 3);
         if (cheaperAlternatives.length > 0) {
           alternatives += '\n\n*Lower-Priced Candidates:*';
           for (const alt of cheaperAlternatives) {
-            const price = getPriceForCurrency(alt.prices, currency) || 'N/A';
+            const price = currentQuote(alt, currency) || 'N/A';
             alternatives += `\n- ${alt.name}: ${currency.toUpperCase()} ${price}`;
           }
         }
@@ -130,11 +116,11 @@ export class GetCardPricesTool {
         });
 
         const upgradeAlternatives = expensiveResults.data.filter(alt => !isSameLogicalCard(alt, card) &&
-          Number.parseFloat(getPriceForCurrency(alt.prices, currency) ?? '') > currentPrice).slice(0, 3);
+          Number(currentQuote(alt, currency)) > currentPrice).slice(0, 3);
         if (upgradeAlternatives.length > 0) {
           alternatives += '\n\n*Higher-Priced Candidates:*';
           for (const alt of upgradeAlternatives) {
-            const price = getPriceForCurrency(alt.prices, currency) || 'N/A';
+            const price = currentQuote(alt, currency) || 'N/A';
             alternatives += `\n- ${alt.name}: ${currency.toUpperCase()} ${price}`;
           }
         }

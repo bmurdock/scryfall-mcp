@@ -1,3 +1,4 @@
+import { priceObservation } from "../src/services/card-lookup.js";
 import { expectLog } from "./helpers/expected-logs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheService } from "../src/services/cache-service.js";
@@ -138,6 +139,27 @@ describe("ScryfallClient JSON parsing", () => {
       total_cards: 1,
       has_more: false,
     });
+  });
+
+  it("retains the original search quote timestamp on cache hits", async () => {
+    const card = createCard();
+    fetchMock.mockResolvedValue({
+      status: 200, ok: true, headers: new Headers(),
+      json: async () => ({ object: "list", total_cards: 1, has_more: false, data: [card] }),
+    });
+    const client = createClient();
+    const query = { query: "t:land" };
+    const first = await client.searchCards(query);
+    const observed = priceObservation(first.data[0]).fetchedAt;
+    expect(observed).toBeDefined();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    try {
+      const cached = await client.searchCards(query);
+      expect(priceObservation(cached.data[0]).fetchedAt).toBe(observed);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("requests endpoint-specific Scryfall pacing from the shared rate limiter", async () => {
