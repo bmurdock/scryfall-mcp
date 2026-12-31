@@ -527,7 +527,7 @@ describe('MCP Tools', () => {
 
       expect(result.isError).toBeUndefined();
       expect(mockScryfallClient.searchCards).toHaveBeenCalledWith(expect.objectContaining({
-        order: 'usd',
+        order: 'edhrec',
         query: expect.stringContaining('f:commander')
       }));
       expect(mockScryfallClient.searchCards).toHaveBeenCalledWith(expect.objectContaining({
@@ -987,11 +987,12 @@ describe('MCP Tools', () => {
         name: 'Test Focus',
         type_line: 'Creature — Human Wizard',
         oracle_text: 'Flying. Whenever you cast an instant or sorcery, create a token. At the beginning of your upkeep, draw a card.',
-        color_identity: ['U', 'R']
+        color_identity: ['W', 'U', 'R']
       };
 
       const strategicCard = {
         id: 'strategic-id',
+        color_identity: ['R'],
         name: 'Young Pyromancer',
         mana_cost: '{1}{R}',
         type_line: 'Creature — Human Shaman',
@@ -1005,6 +1006,7 @@ describe('MCP Tools', () => {
 
       const mechanicalCard = {
         id: 'mechanical-id',
+        color_identity: ['W', 'U'],
         name: 'Watcher of the Spheres',
         mana_cost: '{1}{W}',
         type_line: 'Creature — Bird Wizard',

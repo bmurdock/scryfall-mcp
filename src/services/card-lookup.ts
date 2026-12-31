@@ -42,6 +42,12 @@ export function recordCardFetch(card: ScryfallCard): void {
   observations.set(card, Date.now());
 }
 
+// Recommendation metadata is added to a copy, never the cached Scryfall object.
+export function copyPriceObservation(source: ScryfallCard, result: ScryfallCard): void {
+  const fetched = observations.get(source);
+  if (fetched !== undefined) observations.set(result, fetched);
+}
+
 export function priceObservation(card: ScryfallCard) {
   const fetched = observations.get(card);
   return {

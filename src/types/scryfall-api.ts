@@ -26,6 +26,8 @@ export interface ScryfallCard {
   toughness?: string;
   colors?: Color[];
   color_identity: Color[];
+  produced_mana?: (Color | 'C')[] | null;
+  game_changer?: boolean | null;
   keywords: string[];
   legalities: Legalities;
   games: Game[];

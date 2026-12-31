@@ -19,6 +19,13 @@ import {
   SCRYFALL_LANGUAGE_CODES,
 } from "./scryfall-languages.js";
 
+export function validateOptionalChoice(value: unknown, label: string, choices: readonly string[]): string | undefined {
+  if (value !== undefined && (typeof value !== "string" || !choices.includes(value))) {
+    throw new ValidationError(`${label} must be one of: ${choices.join(", ")}`);
+  }
+  return typeof value === "string" ? value : undefined;
+}
+
 /** Keep manually validated counts in sync with the advertised tool schema. */
 export function validateCount(
   value: unknown,

@@ -122,3 +122,36 @@ export const queryOutput = {
   },
   required: ['status', 'unmatched', 'confidence', 'tested'],
 } satisfies Tool['outputSchema'];
+
+const numeric = { type: 'number' };
+const counts = { type: 'object', additionalProperties: integer };
+const arrayOf = (items: object) => ({ type: 'array', items });
+const recordOf = (properties: Record<string, object>, required = Object.keys(properties)) =>
+  ({ type: 'object' as const, properties, required });
+
+const deckCard = recordOf({
+  ...printing, roles: strings, game_changer: { type: ['boolean', 'null'] }, oracle_text: text, mana_value: numeric, mana_cost: text,
+  type_line: text, color_identity: strings, prices, price_fetched_at: text,
+}, ['name', 'roles', 'oracle_text', 'mana_value', 'type_line', 'color_identity']);
+const report = { warnings: strings, recommendations: strings };
+const batchFields = {
+  ...report, analysis_type: text, total_cards: integer,
+  cards: arrayOf(recordOf({ ...deckCard.properties, requested_name: text, legalities },
+    [...deckCard.required, 'requested_name'])),
+};
+export const batchOutput = recordOf({
+  ...batchFields, format: text, legality: { type: 'object', additionalProperties: counts },
+  pricing: recordOf({ currency: text, known_total: { type: ['number', 'null'] }, priced: integer, unpriced: integer }),
+  composition: recordOf({ mana_curve: counts, color_symbols: counts, color_identity: counts, multiple_costs: flag }),
+  synergy: recordOf({ types: counts, keywords: counts, mechanics: counts }),
+}, Object.keys(batchFields));
+
+const candidates = { ...report, cards: arrayOf(deckCard), query: text, sampled: integer, evidence: text };
+export const staplesOutput = recordOf({ ...candidates, tier: text, format: text });
+export const alternativesOutput = recordOf({ ...candidates, target: deckCard, direction: text, fuzzy: flag });
+const synergyFields = {
+  ...report, focus_card: text, query_count: integer, failed_searches: integer, filtered_printings: integer,
+  cards: arrayOf(recordOf({ ...deckCard.properties, layer: text, query: text, evidence: text },
+    [...deckCard.required, 'layer', 'evidence'])),
+};
+export const synergyOutput = recordOf({ ...synergyFields, focus: deckCard }, Object.keys(synergyFields));

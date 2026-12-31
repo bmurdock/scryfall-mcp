@@ -6,7 +6,7 @@ import type { ScryfallCard } from '../src/types/scryfall-api.js';
 
 const bolt = {
   id: 'bolt-en', oracle_id: 'bolt', name: 'Lightning Bolt', lang: 'en',
-  scryfall_uri: 'https://scryfall.com/card/m11/149/lightning-bolt', mana_cost: '{R}',
+  scryfall_uri: 'https://scryfall.com/card/m11/149/lightning-bolt', mana_cost: '{R}', cmc: 1,
   type_line: 'Instant', oracle_text: 'Lightning Bolt deals 3 damage to any target.',
   set_name: 'Magic 2011', set: 'm11', collector_number: '149', rarity: 'common',
   legalities: { modern: 'legal', standard: 'not_legal', brawl: 'legal' },
@@ -107,6 +107,19 @@ describe('structured tool results through the MCP SDK', () => {
   it('advertises schemas, validates successful and empty results, and preserves tool errors', async () => {
     const { tools } = await client.listTools();
     const cases = [
+      ['batch_card_analysis', { card_list: [bolt.name, bolt.name], format: 'modern', analysis_type: 'comprehensive' }, {
+        pricing: { known_total: 1.66, priced: 2 }, legality: { modern: { legal: 2 } },
+        composition: { color_symbols: { R: 2 } }, synergy: { types: { instant: 2 } },
+      }],
+      ['search_format_staples', { format: 'modern', limit: 1 }, {
+        cards: [{ name: bolt.name, oracle_id: bolt.oracle_id }], recommendations: [bolt.name], sampled: 2,
+      }],
+      ['search_alternatives', { target_card: bolt.name, direction: 'similar' }, {
+        target: { name: bolt.name }, cards: [], recommendations: [],
+      }],
+      ['find_synergistic_cards', { focus_card: bolt.name, synergy_type: 'combo' }, {
+        cards: [], warnings: expect.arrayContaining([expect.stringContaining('Unverified')]),
+      }],
       ['get_card', { identifier: bolt.name }, { id: 'bolt-en', lang: 'en' }],
       ['random_card', {}, { id: 'bolt-en' }],
       ['search_cards', { query: 'nomatches' }, { cards: [], has_more: false, total_cards: 0 }],

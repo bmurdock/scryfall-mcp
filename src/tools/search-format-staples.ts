@@ -1,5 +1,13 @@
+import { currentRequestSignal } from '../services/request-context.js';
+import { usdCents } from '../services/card-lookup.js';
+import { commanderContext, commanderInput, fitsIdentity, normalizeColorIdentity } from '../utils/commander.js';
+import { staplesOutput } from '../types/tool-outputs.js';
+import { deckCard } from '../utils/deck-results.js';
+import { functionalRoles, type CardRole } from '../utils/card-roles.js';
+import { cardManaValue, isFrontFaceLand } from '../utils/card-faces.js';
+import type { ScryfallCard } from '../types/scryfall-api.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
-import { validateCount } from '../utils/validators.js';
+import { validateCount, validateOptionalChoice } from '../utils/validators.js';
 import { ValidationError } from '../types/mcp-types.js';
 import { formatSearchResultsAsText } from '../utils/formatters.js';
 import { normalizeLowercaseString, normalizeTrimmedString } from '../utils/input-normalization.js';
@@ -17,12 +25,14 @@ interface SearchFormatStaplesInput {
  * MCP Tool for finding format-legal candidates with transparent heuristics
  */
 export class SearchFormatStaplesTool {
+  readonly outputSchema = staplesOutput;
   readonly name = 'search_format_staples';
-  readonly description = 'Search format-legal candidates using price and ordering heuristics; not tournament metagame data';
+  readonly description = 'Search format-legal candidates using role and mana efficiency heuristics; not tournament metagame data';
 
   readonly inputSchema = {
     type: 'object' as const,
     properties: {
+      commander: commanderInput,
       format: {
         type: 'string',
         enum: ['standard', 'modern', 'legacy', 'vintage', 'commander', 'pioneer', 'brawl', 'standardbrawl'],
@@ -32,7 +42,7 @@ export class SearchFormatStaplesTool {
         type: 'string',
         enum: ['top', 'competitive', 'budget', 'fringe'],
         default: 'competitive',
-        description: 'Heuristic profile controlling price filters and sort order; not a tournament tier rating'
+        description: 'Top favors versatility, competitive favors mana efficiency, budget prioritizes role fit within $5, fringe sorts by name. No tournament data.'
       },
       role: {
         type: 'string',
@@ -56,14 +66,14 @@ export class SearchFormatStaplesTool {
         description: 'Number of results to return'
       }
     },
-    required: ['format']
+    anyOf: [{ required: ['format'] }, { required: ['commander'] }]
   };
 
   constructor(private readonly scryfallClient: ScryfallClient) {}
 
   private normalizeColorIdentityQuery(colorIdentity: string): string {
     const normalized = colorIdentity.toLowerCase();
-    
+
     const colorMappings: Record<string, string> = {
       grixis: 'id:ubr',
       esper: 'id:wub',
@@ -78,14 +88,16 @@ export class SearchFormatStaplesTool {
       colorless: 'id:c'
     };
 
-    if (colorMappings[normalized]) {
+    if (Object.hasOwn(colorMappings, normalized)) {
       return colorMappings[normalized];
     }
 
-    if (/^[wubrgc]+$/.test(normalized)) {
+    if (/^[wubrg]+$/.test(normalized) || normalized === 'c') {
       return `id:${normalized}`;
     }
 
+    const guild = normalizeColorIdentity(normalized);
+    if (guild?.length === 2) return 'id:' + guild;
     throw new ValidationError('Color identity must be a supported color or color combination');
   }
 
@@ -114,26 +126,21 @@ export class SearchFormatStaplesTool {
       throw new ValidationError('Format is required and must be a string');
     }
 
-    const validFormats = ['standard', 'modern', 'legacy', 'vintage', 'commander', 'pioneer', 'brawl', 'standardbrawl'];
+    const validFormats = this.inputSchema.properties.format.enum;
     if (!validFormats.includes(normalizedFormat)) {
       throw new ValidationError(`Format must be one of: ${validFormats.join(', ')}`);
     }
 
     const tier = (typeof normalizedTier === 'string' ? normalizedTier : undefined) || 'competitive';
-    const validTiers = ['top', 'competitive', 'budget', 'fringe'];
+    const validTiers = this.inputSchema.properties.tier.enum;
     if (!validTiers.includes(tier)) {
       throw new ValidationError(`Tier must be one of: ${validTiers.join(', ')}`);
     }
 
-    if (normalizedRole) {
-      const validRoles = ['removal', 'threats', 'utility', 'lands', 'ramp', 'draw', 'counterspells'];
-      if (typeof normalizedRole !== 'string' || !validRoles.includes(normalizedRole)) {
-        throw new ValidationError(`Role must be one of: ${validRoles.join(', ')}`);
-      }
-    }
+    const role = validateOptionalChoice(normalizedRole, 'Role', this.inputSchema.properties.role.enum);
 
     if (params.max_price !== undefined) {
-      if (typeof params.max_price !== 'number' || params.max_price < 0) {
+      if (!Number.isFinite(params.max_price) || params.max_price < 0) {
         throw new ValidationError('Max price must be a non-negative number');
       }
     }
@@ -150,7 +157,7 @@ export class SearchFormatStaplesTool {
     return {
       format: normalizedFormat,
       tier,
-      role: typeof normalizedRole === 'string' ? normalizedRole : undefined,
+      role,
       color_identity: typeof normalizedColorIdentity === 'string' ? normalizedColorIdentity : undefined,
       max_price: params.max_price,
       limit
@@ -160,26 +167,34 @@ export class SearchFormatStaplesTool {
   async execute(args: unknown) {
     try {
       // Validate parameters
-      const params = this.validateParams(args);
+      const context = await commanderContext(this.scryfallClient, args, 'search');
+      const params = this.validateParams(context.args);
 
       // Build search query
       const query = this.buildSearchQuery(params);
 
-      // Execute search
+      const ranked = params.tier !== 'fringe';
       const results = await this.scryfallClient.searchCards({
         query,
-        limit: params.limit,
-        order: this.getOrderForTier(params.tier)
+        limit: ranked ? 175 : params.limit,
+        ...searchOrder(params.format, params.tier),
       });
 
-      // Format results
+      const eligible = eligibleStaples(results.data, params);
+      const data = ranked ? rankStaples(eligible, params.tier, params.role, params.format) : eligible;
+      const evidence = describeTier(params.format, params.tier, results.data.length);
       const responseText = [
-        `**Heuristic candidate search:** ${this.describeTierHeuristic(params.tier)}; this is not tournament metagame data.`,
+        `**Heuristic candidate search:** ${evidence}; this is not tournament metagame data.`,
         '',
-        formatSearchResultsAsText(results, 1, params.limit, { allowPageNavigation: false }),
+        formatSearchResultsAsText({ ...results, data, total_cards: eligible.length === results.data.length ? results.total_cards : eligible.length }, 1, params.limit, { allowPageNavigation: false }),
       ].join('\n');
 
+      const cards = data.slice(0, params.limit).map(deckCard);
       return {
+        structuredContent: {
+          cards, query, evidence, format: params.format, tier: params.tier, sampled: results.data.length,
+          recommendations: cards.map(card => card.name), warnings: ['Heuristic candidates only. No tournament data.', ...results.warnings ?? []],
+        },
         content: [
           {
             type: 'text',
@@ -189,6 +204,7 @@ export class SearchFormatStaplesTool {
       };
 
     } catch (error) {
+      currentRequestSignal()?.throwIfAborted();
       // Handle validation errors
       if (error instanceof ValidationError) {
         return {
@@ -245,8 +261,7 @@ export class SearchFormatStaplesTool {
       query += ` usd<=${params.max_price}`;
     }
 
-    // Add tier-specific filters
-    query += ` ${this.getTierFilter(params.tier)}`;
+    if (params.tier === 'budget') query += ' usd<=5';
 
     return query;
   }
@@ -257,7 +272,7 @@ export class SearchFormatStaplesTool {
   private getRoleSearchTerms(role: string): string {
     switch (role) {
       case 'removal':
-        return '(o:destroy OR o:exile OR o:"deals damage" OR o:"-X/-X")';
+        return '(otag:removal OR o:"destroy target" OR o:"exile target" OR o:"destroy all creatures" OR o:"exile all creatures")';
       case 'threats':
         return '(t:creature OR t:planeswalker) (pow>=3 OR loy>=3)';
       case 'utility':
@@ -265,67 +280,74 @@ export class SearchFormatStaplesTool {
       case 'lands':
         return 't:land';
       case 'ramp':
-        return '(o:"add mana" OR o:"search for a land" OR (t:artifact AND o:"add"))';
+        return '-t:land (o:"add " OR (o:"search your library" o:"onto the battlefield"))';
       case 'draw':
-        return '(o:"draw cards" OR o:"draw a card" OR o:"draw two")';
+        return 'o:"draw "';
       case 'counterspells':
         return 'function:counterspell';
       default:
         return '';
     }
   }
+}
 
-  /**
-   * Get color identity filter
-   */
-  /**
-   * Get tier-specific filters
-   */
-  private getTierFilter(tier: string): string {
-    switch (tier) {
-      case 'top':
-        return 'usd>=5';
-      case 'competitive':
-        return 'usd>=1';
-      case 'budget':
-        return 'usd<=5';
-      case 'fringe':
-        return '';
-      default:
-        return '';
-    }
-  }
+function searchOrder(format: string, tier: string) {
+  if (tier === 'fringe') return { order: 'name' };
+  if (format === 'commander') return { order: 'edhrec' };
+  return { order: 'released', direction: 'desc' };
+}
 
-  /**
-   * Get sort order for tier
-   */
-  private getOrderForTier(tier: string): string {
-    switch (tier) {
-      case 'top':
-        return 'edhrec';
-      case 'competitive':
-        return 'edhrec';
-      case 'budget':
-        return 'usd';
-      case 'fringe':
-        return 'name';
-      default:
-        return 'edhrec';
-    }
-  }
+function describeTier(format: string, tier: string, size: number): string {
+  if (tier === 'fringe') return 'ordered by name';
+  const source = format === 'commander' ? 'EDHREC rank' : 'newest printings first';
+  if (tier === 'budget') return 'up to $5, sampled by ' + source + ', prioritizing role fit and mana efficiency';
+  const preference = tier === 'top' ? 'versatility then mana efficiency' : 'mana efficiency then versatility';
+  return `sampled ${size} by ${source}, ranked by role fit, then ${preference}`;
+}
 
-  private describeTierHeuristic(tier: string): string {
-    switch (tier) {
-      case 'top':
-        return 'cards priced at least $5, ordered by EDHREC rank';
-      case 'competitive':
-        return 'cards priced at least $1, ordered by EDHREC rank';
-      case 'budget':
-        return 'cards priced at most $5, ordered by USD price';
-      case 'fringe':
-        return 'no price profile, ordered by name';
-      default:
-        return 'format-legal cards';
-    }
+const roleGroups: Record<string, CardRole[]> = {
+  removal: ['targeted removal', 'board wipe'],
+  draw: ['card draw'],
+  ramp: ['mana production', 'land ramp'],
+  counterspells: ['counterspell'],
+};
+
+function rankStaples(cards: ScryfallCard[], tier: string, role: string | undefined, format: string): ScryfallCard[] {
+  const requested = role ? roleGroups[role] : undefined;
+  const ranked = cards.map(card => {
+    const effects = functionalRoles(card);
+    const fit = requested ? effects.some(effect => requested.includes(effect)) : effects.length > 0;
+    const land = isFrontFaceLand(card);
+    // Zero mana on a land isn't a casting-cost advantage over spells.
+    const efficiency = land ? 0 : Math.max(0, 6 - cardManaValue(card));
+    return { card, fit: Number(fit), efficiency, versatility: effects.length };
+  });
+  ranked.sort((a, b) => {
+    const efficiency = b.efficiency - a.efficiency;
+    const versatility = b.versatility - a.versatility;
+    if (a.fit !== b.fit) return b.fit - a.fit;
+    const quality = tier === 'top' ? versatility || efficiency : efficiency || versatility;
+    if (quality || tier !== 'budget') return quality;
+    return budgetTieBreak(a.card, b.card, format);
+  });
+  return ranked.map(item => item.card);
+}
+
+function budgetTieBreak(a: ScryfallCard, b: ScryfallCard, format: string) {
+  if (format === 'commander') {
+    const popularity = (a.edhrec_rank ?? Number.MAX_SAFE_INTEGER) - (b.edhrec_rank ?? Number.MAX_SAFE_INTEGER);
+    if (popularity) return popularity;
   }
+  return Number(a.prices.usd) - Number(b.prices.usd);
+}
+
+function eligibleStaples(cards: ScryfallCard[], params: SearchFormatStaplesInput) {
+  const identity = normalizeColorIdentity(params.color_identity);
+  const ceiling = params.tier === 'budget' ? Math.min(5, params.max_price ?? 5) : params.max_price;
+  return cards.filter(card => {
+    if (!fitsIdentity(card, identity)) return false;
+    if (ceiling === undefined) return true;
+    const price = (usdCents(card) ?? Number.NaN) / 100;
+    return Number.isFinite(price) && price <= ceiling;
+  });
 }

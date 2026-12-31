@@ -1,3 +1,4 @@
+import { recordCardFetch } from "../src/services/card-lookup.js";
 import { describe, expect, it, vi } from "vitest";
 import { FindSynergisticCardsTool } from "../src/tools/find-synergistic-cards.js";
 import { buildSynergyQueries } from "../src/tools/find-synergistic-cards/query-builder.js";
@@ -98,7 +99,7 @@ describe("buildSynergyQueries", () => {
   it.each([
     ["Clarion Conqueror", 3, "3", "3", 'o:"haste"'],
     ["Darksteel Colossus", 11, "11", "11", 'o:"defender"'],
-  ] as const)("keeps the same archetype searches for both printings of %s", (name, cmc, power, toughness, expected) => {
+  ] as const)("avoids inferring an archetype from stats on either printing of %s", (name, cmc, power, toughness, expected) => {
     const stats = { name, type_line: "Creature", cmc, power, toughness };
     const face = { object: "card_face" as const, ...stats };
     const params = { focus_card: name, synergy_type: "archetype", include_lands: true, arena_only: false };
@@ -106,17 +107,17 @@ describe("buildSynergyQueries", () => {
     const reversible = buildSynergyQueries(makeCard({
       name: name + " // " + name, layout: "reversible_card", type_line: undefined, cmc: undefined, card_faces: [face, face],
     }), params);
-    expect(regular.join(" ")).toContain(expected);
+    expect(regular.join(" ")).not.toContain(expected);
     expect(reversible).toEqual(regular);
   });
 
   it("renders semantic patterns as Oracle regular expressions and ordinary symbols as literals", () => {
     const queries = buildSynergyQueries(makeCard({
       oracle_text: "Sacrifice a creature. Mill three cards. Put a +1/+1 counter on target creature.",
-    }), { focus_card: "Card FOCUS", include_lands: true, arena_only: false });
-    expect(queries).toContain('ci:c o:/whenever.*is sacrificed/');
-    expect(queries).toContain('ci:c o:/graveyard.*battlefield/');
-    expect(queries).toContain('ci:c o:"+1/+1 counter"');
+    }), { focus_card: "Card FOCUS", format: "commander", include_lands: true, arena_only: false });
+    expect(queries).toContain('legal:commander ci:c o:/whenever.*is sacrificed/');
+    expect(queries).toContain('legal:commander ci:c o:/graveyard.*battlefield/');
+    expect(queries).toContain('legal:commander ci:c o:"+1/+1 counter"');
     expect(queries.some(q => q.includes('.*') && q.includes('o:"'))).toBe(false);
   });
 
@@ -177,6 +178,7 @@ describe("buildSynergyQueries", () => {
   it("restricts a colorless focus card to colorless identities instead of leaving results unrestricted", () => {
     const params = {
       focus_card: "Karn, the Great Creator",
+      format: "standardbrawl",
       include_lands: true,
       arena_only: false,
     };
@@ -267,7 +269,26 @@ describe("FindSynergisticCardsTool", () => {
     });
     expect(result.content[0].text).toContain("Card WIZARD");
     expect(searchCards).toHaveBeenCalledTimes(16);
+    expect(result.structuredContent?.query_count).toBe(16);
     expect(searchCards.mock.calls[15][0].query).toMatch(/t:wizard$/);
+  });
+
+  it("reports attempted searches and preserves quote timestamps without mutating cached cards", async () => {
+    const focus = makeCard({ name: "Focus", oracle_text: "Flying, trample, haste" });
+    const candidate = createCard("eligible");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2023-10-20T00:00:00Z"));
+    recordCardFetch(candidate);
+    clock.mockRestore();
+    const searchCards = vi.fn(async () => ({ data: [candidate] }));
+    const tool = new FindSynergisticCardsTool({ getCard: async () => focus, searchCards } as never);
+    const result = await tool.execute({ focus_card: "Focus", limit: 1 });
+    expect(searchCards).toHaveBeenCalledTimes(1);
+    expect(result.structuredContent).toMatchObject({
+      query_count: 1, cards: [{ name: candidate.name, price_fetched_at: "2023-10-20T00:00:00.000Z" }],
+    });
+    expect(result.structuredContent?.cards[0].prices).toEqual({});
+    expect(result.content[0].text).not.toContain("💰");
+    expect(candidate).not.toHaveProperty("_synergy_query");
   });
 
   it("counts only eligible logical cards toward the limit and stops as soon as it is met", async () => {
@@ -357,22 +378,25 @@ describe("FindSynergisticCardsTool", () => {
     ).toBe(8);
   });
 
-  it("stops searching once the first query already returns enough unique results", async () => {
+  it("shares slots across searches even when the first query fills the limit", async () => {
     const searchCards = vi.fn().mockResolvedValueOnce({
       object: "list",
       total_cards: 2,
       has_more: false,
       data: [createCard("a"), createCard("b")],
-    });
+    }).mockResolvedValueOnce({ data: [createCard("a"), createCard("c")] });
 
     const tool = new FindSynergisticCardsTool({
       getCard: vi.fn().mockRejectedValue(new ScryfallAPIError("not found", 404, "not_found")),
       searchCards,
     } as never);
 
-    await tool.execute({ focus_card: "artifact token theme", limit: 2 });
+    const result = await tool.execute({ focus_card: "artifact token theme", limit: 2 });
 
-    expect(searchCards).toHaveBeenCalledTimes(1);
+    expect(searchCards).toHaveBeenCalledTimes(2);
+    expect(result.content[0].text).toContain("**Card A**");
+    expect(result.content[0].text).toContain("**Card C**");
+    expect(result.content[0].text).not.toContain("**Card B**");
   });
 
   it("adds a partial-failure note when some search queries fail", async () => {
@@ -523,7 +547,13 @@ describe("FindSynergisticCardsTool", () => {
       searchCards,
     } as never);
 
-    const result = await tool.execute({ focus_card: "Karn, the Great Creator", limit: 2 });
+    const args = { focus_card: "Karn, the Great Creator", limit: 2 };
+    for (const format of [undefined, "modern"]) {
+      const open = await tool.execute({ ...args, format });
+      expect(open.content[0].text).toContain("Colored Candidate");
+      expect(searchCards.mock.calls.at(-1)?.[0].query).not.toContain("ci:");
+    }
+    const result = await tool.execute({ ...args, format: "commander" });
 
     expect(result.content[0].text).toContain("Colorless Candidate");
     expect(result.content[0].text).not.toContain("Colored Candidate");

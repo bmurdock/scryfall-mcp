@@ -1,9 +1,12 @@
+import { batchOutput } from '../types/tool-outputs.js';
+import { deckCard, fuzzyWarnings } from '../utils/deck-results.js';
 import { ScryfallClient } from '../services/scryfall-client.js';
 import { currentRequestSignal } from '../services/request-context.js';
 import { RateLimitError, ValidationError, BatchCardAnalysisParams } from '../types/mcp-types.js';
 import { MagicFormat } from '../types/scryfall-api.js';
 import { normalizeLowercaseString, normalizeStringArray } from '../utils/input-normalization.js';
 import {
+  type BatchMetrics,
   analyzeComposition,
   analyzeComprehensive,
   analyzeLegality,
@@ -18,6 +21,7 @@ import { ValidatedBatchCardAnalysisParams } from './batch-card-analysis/types.js
  * MCP Tool for analyzing multiple cards simultaneously for various metrics
  */
 export class BatchCardAnalysisTool {
+  readonly outputSchema = batchOutput;
   readonly name = 'batch_card_analysis';
   readonly description = 'Analyze multiple cards for legality, prices, synergies, or deck composition';
 
@@ -125,32 +129,44 @@ export class BatchCardAnalysisTool {
         match: 'exact', fallbackToFuzzy: true, cacheType: needsPrices ? 'card_prices' : 'card_details',
       });
 
+      const metrics: BatchMetrics = {};
+      const recommendations: string[] = [];
       let analysisResult: string;
       switch (params.analysis_type) {
         case 'legality':
-          analysisResult = analyzeLegality(cards, params.format);
+          analysisResult = analyzeLegality(cards, params.format, metrics);
           break;
         case 'prices':
-          analysisResult = analyzePrices(cards, params.currency);
+          analysisResult = analyzePrices(cards, params.currency, metrics);
           break;
         case 'synergy':
-          analysisResult = analyzeSynergy(cards);
+          analysisResult = analyzeSynergy(cards, metrics);
           break;
         case 'composition':
-          analysisResult = analyzeComposition(cards);
+          analysisResult = analyzeComposition(cards, metrics);
           break;
         case 'comprehensive':
-          analysisResult = analyzeComprehensive(cards, params);
+          analysisResult = analyzeComprehensive(cards, params, metrics);
           break;
         default:
           throw new ValidationError(`Unknown analysis type: ${params.analysis_type}`);
       }
 
       if (params.include_suggestions) {
-        analysisResult += generateSuggestions(cards, params);
+        analysisResult += generateSuggestions(cards, params, recommendations);
       }
 
+      const warnings = fuzzyWarnings(fuzzyResolutions);
+      if (metrics.pricing?.unpriced) warnings.push('The price total excludes unpriced cards.');
+      if (metrics.composition?.multiple_costs) warnings.push('Color symbols include alternative costs across faces.');
       return {
+        structuredContent: {
+          ...metrics, analysis_type: params.analysis_type, format: params.format, total_cards: cards.length,
+          recommendations, warnings,
+          cards: cards.map((card, index) => ({
+            ...deckCard(card), requested_name: params.card_list[index], legalities: card.legalities,
+          })),
+        },
         content: [
           {
             type: 'text',

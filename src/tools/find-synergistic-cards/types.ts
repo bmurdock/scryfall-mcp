@@ -30,9 +30,13 @@ export interface SynergyQuery {
   query: string;
   layer: SynergyLayer;
   fallback?: boolean;
+  matchesPartner?: (card: ScryfallCard) => boolean;
+  reason?: string;
 }
 
 export type SynergyCard = ScryfallCard & {
   _synergy_layer?: SynergyLayer;
   _synergy_query?: string;
+  _fit_reason?: string;
+  _combo_reason?: string;
 };

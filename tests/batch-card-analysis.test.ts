@@ -1,3 +1,4 @@
+import { recordCardFetch } from '../src/services/card-lookup.js';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchCardsWithConcurrency } from '../src/tools/batch-card-analysis/fetcher.js';
 import { analyzeComposition, analyzeLegality, analyzePrices, analyzeSynergy, generateSuggestions } from '../src/tools/batch-card-analysis/analyzers.js';
@@ -190,6 +191,7 @@ describe('batch card analyzers', () => {
     expect(result).toContain('- Banned: 1 cards');
     expect(result).toContain('- Restricted: 1 cards');
     expect(result).toContain('- Not Legal: 1 cards');
+    expect(result).toContain('**Not Legal Cards:**\n- Not Legal Card');
     expect(result).toContain('- Banned Card');
     expect(result).toContain('- Restricted Card');
   });
@@ -298,4 +300,30 @@ describe('batch card analyzers', () => {
     expect(result).not.toContain('Restricted Cards:');
     expect(result).not.toContain('Consider replacing');
   });
+});
+
+it('excludes lands from early plays while retaining zero-cost spells and modal spells', () => {
+  const land = { type_line: 'Basic Land — Island', cmc: 0, prices: {} };
+  const spell = { type_line: 'Instant // Land', layout: 'modal_dfc', cmc: 3, prices: {} };
+  const cards = [...Array(21).fill(land), ...Array(39).fill(spell)];
+  expect(generateSuggestions(cards, { currency: 'usd' } as never)).toContain('Early Game');
+  const report = analyzeComposition([...cards, { type_line: 'Artifact', cmc: 0 }]);
+  expect(report).toContain('- 0: 1 card');
+  expect(report).toContain('- 3: 39 cards');
+});
+
+it('excludes stale or malformed quotes from both the subtotal and budget suggestions', () => {
+  const cards = ['25.00', '30.00oops', '1.20'].map((usd, i) =>
+    ({ name: 'Example ' + i, type_line: 'Instant', prices: { usd }, cmc: 1 } as ScryfallCard));
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 7 * 3600_000);
+  recordCardFetch(cards[0]);
+  clock.mockRestore();
+  const metrics = {};
+  const text = analyzePrices(cards, 'usd', metrics);
+  expect(metrics).toMatchObject({ pricing: { priced: 1, unpriced: 2, known_total: 1.2 } });
+  expect(text).toContain('Known subtotal: USD 1.20');
+  const advice = generateSuggestions(cards, {
+    currency: 'usd', include_suggestions: true, analysis_type: 'prices', card_list: cards.map(card => card.name),
+  });
+  expect(advice).not.toContain('expensive cards');
 });

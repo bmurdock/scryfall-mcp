@@ -1,5 +1,9 @@
+import { normalizeColorIdentity } from '../../utils/commander.js';
+export { normalizeColorIdentity } from '../../utils/commander.js';
+import { synergyProfile, type Mechanic } from '../../utils/card-synergy.js';
+import { comboQueries } from './combos.js';
 import { ScryfallCard } from '../../types/scryfall-api.js';
-import { cardManaValue, cardOracleText, cardTypeLine } from '../../utils/card-faces.js';
+import { cardOracleText, cardTypeLine } from '../../utils/card-faces.js';
 import { SynergyLayer, SynergyParams, SynergyQuery } from './types.js';
 
 function extractCreatureTypes(typeLine: string): string[] {
@@ -53,7 +57,7 @@ function extractMechanics(oracleText: string): string[] {
   const foundMechanics: string[] = [];
 
   for (const mechanic of mechanics) {
-    const regex = new RegExp(`\\b${mechanic}(?:\\s|\\d|$)`, 'i');
+    const regex = new RegExp(String.raw`\b${mechanic}(?:\s|\d|$)`, 'i');
     if (regex.test(oracleText)) {
       foundMechanics.push(mechanic);
     }
@@ -119,82 +123,15 @@ function getColorName(colorCode: string): string {
   return colorMap[colorCode.toUpperCase()] || colorCode;
 }
 
-export function normalizeColorIdentity(value: string | undefined): string | undefined {
-  if (!value?.trim()) {
-    return undefined;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  if (normalized === 'c' || normalized === 'colorless') return 'c';
-
-  const namedIdentities: Record<string, string> = {
-    white: 'w',
-    blue: 'u',
-    black: 'b',
-    red: 'r',
-    green: 'g',
-    azorius: 'wu',
-    dimir: 'ub',
-    rakdos: 'br',
-    gruul: 'rg',
-    selesnya: 'gw',
-    orzhov: 'wb',
-    izzet: 'ur',
-    golgari: 'bg',
-    boros: 'rw',
-    simic: 'gu',
-    esper: 'wub',
-    grixis: 'ubr',
-    jund: 'brg',
-    naya: 'rgw',
-    bant: 'gwu',
-    abzan: 'wbg',
-    jeskai: 'urw',
-    sultai: 'bgu',
-    mardu: 'rwb',
-    temur: 'gur',
-  };
-
-  const colors = new Set<string>();
-  const words = normalized.split(/[^a-z]+/).filter(Boolean);
-  for (const word of words) {
-    const named = namedIdentities[word];
-    if (named) {
-      for (const color of named) {
-        colors.add(color);
-      }
-      continue;
-    }
-
-    if (/^[wubrg]+$/.test(word)) {
-      for (const color of word) {
-        colors.add(color);
-      }
-    }
-  }
-
-  if (colors.size === 0 && /^[wubrg\s,]+$/i.test(value)) {
-    for (const color of normalized) {
-      if ('wubrg'.includes(color)) {
-        colors.add(color);
-      }
-    }
-  }
-
-  return colors.size > 0
-    ? [...colors].sort((a, b) => 'wubrg'.indexOf(a) - 'wubrg'.indexOf(b)).join('')
-    : undefined;
-}
-
 export function resolveColorIdentityConstraint(
-  params: Pick<SynergyParams, 'focus_card' | 'synergy_type' | 'color_identity'>,
+  params: Pick<SynergyParams, 'focus_card' | 'synergy_type' | 'color_identity' | 'format'>,
   focusCard: ScryfallCard | null
 ): string | undefined {
   if (params.color_identity !== undefined) {
     return normalizeColorIdentity(params.color_identity);
   }
 
-  if (!focusCard?.color_identity) {
+  if (!focusCard?.color_identity || !['commander', 'brawl', 'standardbrawl'].includes(params.format ?? '')) {
     return undefined;
   }
 
@@ -222,63 +159,63 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
   const synergyPatterns = [
     {
       triggers: [additionalUpkeep.source],
-      synergizes_with: ['beginning of your upkeep', 'during your upkeep']
+      matches: ['beginning of your upkeep', 'during your upkeep']
     },
     {
       triggers: ['at the beginning of your upkeep'],
-      synergizes_with: ['additional upkeep step', 'extra upkeep step']
+      matches: ['additional upkeep step', 'extra upkeep step']
     },
     {
       triggers: [additionalCombat.source],
-      synergizes_with: [/whenever [^,.]* attacks/, 'combat damage to a player']
+      matches: [/whenever [^,.]* attacks/, 'combat damage to a player']
     },
     {
       triggers: ['end the turn'],
-      synergizes_with: ['at the beginning of the next end step']
+      matches: ['at the beginning of the next end step']
     },
     {
       triggers: ['extra end step', 'additional end step'],
-      synergizes_with: ['at the beginning of your end step', 'at the beginning of the end step']
+      matches: ['at the beginning of your end step', 'at the beginning of the end step']
     },
     {
       triggers: ['create.*token', 'token.*creature', 'populate', 'amass'],
-      synergizes_with: ['whenever a creature enters', 'creature tokens you control', 'token creatures', 'creatures you control']
+      matches: ['whenever a creature enters', 'creature tokens you control', 'token creatures', 'creatures you control']
     },
     {
       triggers: ['enters the battlefield', 'enters tapped', 'when.*enters'],
-      synergizes_with: ['whenever a creature enters', /whenever.*enters the battlefield/, 'creature entering']
+      matches: ['whenever a creature enters', /whenever.*enters the battlefield/, 'creature entering']
     },
     {
       triggers: ['leaves the battlefield', 'dies', 'when.*dies'],
-      synergizes_with: ['whenever a creature dies', /whenever.*leaves the battlefield/, 'creature dying']
+      matches: ['whenever a creature dies', /whenever.*leaves the battlefield/, 'creature dying']
     },
     {
       triggers: ['whenever you cast', 'instant or sorcery', 'noncreature spell'],
-      synergizes_with: ['prowess', 'magecraft', 'whenever you cast an instant or sorcery']
+      matches: ['prowess', 'magecraft', 'whenever you cast an instant or sorcery']
     },
     {
       triggers: ['sacrifice', 'sacrificed', 'sacrifice.*creature'],
-      synergizes_with: [/whenever.*is sacrificed/, /sacrifice.*creature/, 'aristocrats']
+      matches: [/whenever.*is sacrificed/, /sacrifice.*creature/, 'aristocrats']
     },
     {
       triggers: ['you gain life', 'whenever you gain life', 'lifelink'],
-      synergizes_with: ['whenever you gain life', 'lifegain', 'lifelink']
+      matches: ['whenever you gain life', 'lifegain', 'lifelink']
     },
     {
       triggers: ['draw.*card', 'whenever you draw', 'card draw'],
-      synergizes_with: ['whenever you draw', 'draw additional', 'card advantage']
+      matches: ['whenever you draw', 'draw additional', 'card advantage']
     },
     {
       triggers: ['add.*mana', 'mana.*to your mana pool', 'treasure', 'ritual'],
-      synergizes_with: ['x spell', /costs.*less/, 'mana value', 'expensive spell']
+      matches: ['x spell', /costs.*less/, 'mana value', 'expensive spell']
     },
     {
       triggers: ['enters your graveyard', 'creature.*graveyard', 'mill'],
-      synergizes_with: ['from your graveyard', /graveyard.*battlefield/, 'flashback', 'unearth']
+      matches: ['from your graveyard', /graveyard.*battlefield/, 'flashback', 'unearth']
     },
     {
-      triggers: ['\\+1/\\+1 counter', 'put.*counter', 'counter.*creature'],
-      synergizes_with: ['+1/+1 counter', 'proliferate', /counter.*creature/, 'adapt', 'evolve']
+      triggers: [String.raw`\+1/\+1 counter`, 'put.*counter', 'counter.*creature'],
+      matches: ['+1/+1 counter', 'proliferate', /counter.*creature/, 'adapt', 'evolve']
     }
   ];
 
@@ -286,7 +223,7 @@ function getSemanticSynergies(focusCard: ScryfallCard, baseQuery: string): strin
     const matchesTrigger = pattern.triggers.some(trigger => new RegExp(trigger, 'i').test(oracleText));
 
     if (matchesTrigger) {
-      for (const synergy of pattern.synergizes_with) {
+      for (const synergy of pattern.matches) {
         const expression = synergy instanceof RegExp ? `/${synergy.source}/` : JSON.stringify(synergy);
         queries.push(`${baseQuery}o:${expression}`);
       }
@@ -306,9 +243,11 @@ function getThemeBasedSynergies(theme: string, baseQuery: string, synergyType?: 
       !['tribal', 'deck', 'theme', 'synergy'].includes(word)
     );
     if (creatureType) {
-      queries.push(`${baseQuery}t:${creatureType}`);
-      queries.push(`${baseQuery}o:"${creatureType}"`);
-      queries.push(`${baseQuery}o:"${creatureType}s you control"`);
+      queries.push(
+        `${baseQuery}t:${creatureType}`,
+        `${baseQuery}o:"${creatureType}"`,
+        `${baseQuery}o:"${creatureType}s you control"`,
+      );
     }
   }
 
@@ -318,8 +257,10 @@ function getThemeBasedSynergies(theme: string, baseQuery: string, synergyType?: 
 
   for (const word of words) {
     if (word.length >= 4 && !['tribal', 'deck', 'theme', 'synergy', 'cards'].includes(word)) {
-      queries.push(`${baseQuery}o:"${word}"`);
-      queries.push(`${baseQuery}t:"${word}"`);
+      queries.push(
+        `${baseQuery}o:"${word}"`,
+        `${baseQuery}t:"${word}"`,
+      );
     }
   }
 
@@ -328,11 +269,13 @@ function getThemeBasedSynergies(theme: string, baseQuery: string, synergyType?: 
   }
 
   if (normalizedTheme.includes('artifact')) {
-    queries.push(`${baseQuery}t:artifact`);
-    queries.push(`${baseQuery}(o:"artifact" OR o:"metalcraft" OR o:"affinity")`);
-    queries.push(`${baseQuery}(o:"equipment" OR o:"attach" OR o:"equip")`);
-    queries.push(`${baseQuery}(o:"construct" OR o:"golem" OR o:"thopter")`);
-    queries.push(`${baseQuery}(t:"artifact creature" OR o:"fabricate")`);
+    queries.push(
+      `${baseQuery}t:artifact`,
+      `${baseQuery}(o:"artifact" OR o:"metalcraft" OR o:"affinity")`,
+      `${baseQuery}(o:"equipment" OR o:"attach" OR o:"equip")`,
+      `${baseQuery}(o:"construct" OR o:"golem" OR o:"thopter")`,
+      `${baseQuery}(t:"artifact creature" OR o:"fabricate")`,
+    );
   }
 
   if (normalizedTheme.includes('graveyard')) {
@@ -354,6 +297,29 @@ function getThemeBasedSynergies(theme: string, baseQuery: string, synergyType?: 
   return queries.filter(q => q.trim().length > 0);
 }
 
+function attackSupport(oracle: string, base: string): SynergyQuery[] {
+  const trigger = /\bwhenever [^\n,.]{1,60} attacks?\b(?: you)?/i.exec(oracle);
+  if (!trigger || /opponent|attacks? you/i.test(trigger[0])) return [];
+  const support: SynergyQuery[] = [];
+  function add(query: string, pattern: RegExp, reason: string) {
+    support.push({
+      query: base + query, layer: 'semantic', reason,
+      matchesPartner: card => pattern.test(cardOracleText(card)),
+    });
+  }
+  add('(o:"additional combat phase" OR o:"extra combat phase")', additionalCombat, 'Extra combat phases can trigger attack abilities again.');
+  add('(o:"have haste" OR o:"gain haste" OR o:"gains haste")',
+    /\b(?:creatures? you control|target creature)[^.\n]{0,60}\b(?:have|gains?) haste/i,
+    'Grants haste so newly played creatures can attack immediately.');
+  if (/creature you control attacks/i.test(trigger[0])) {
+    add('o:create o:"creature token"', /\bcreate [^.\n]{1,120}creature tokens?\b/i,
+      'Creates more potential attackers. Tokens entering attacking must attack in a later combat to trigger this ability.');
+    add('o:"creatures you control get +"', /creatures you control get \+/i,
+      'Strengthens a wide board of attackers.');
+  }
+  return support;
+}
+
 function getArchetypeSynergies(focusCard: ScryfallCard, baseQuery: string): string[] {
   const queries: string[] = [];
   const oracleText = cardOracleText(focusCard).toLowerCase();
@@ -362,33 +328,16 @@ function getArchetypeSynergies(focusCard: ScryfallCard, baseQuery: string): stri
 
   if (types.includes('instant') || types.includes('sorcery')) {
     if (oracleText.includes('damage')) {
-      queries.push(`${baseQuery}(o:"damage" OR o:"burn" OR o:"direct damage")`);
-      queries.push(`${baseQuery}(o:"prowess" OR o:"magecraft" OR o:"whenever you cast")`);
+      queries.push(
+        `${baseQuery}(o:"damage" OR o:"burn" OR o:"direct damage")`,
+        `${baseQuery}(o:"prowess" OR o:"magecraft" OR o:"whenever you cast")`,
+      );
     }
     if (oracleText.includes('counter')) {
       queries.push(`${baseQuery}(o:"counter" OR o:"counterspell")`);
     }
     if (oracleText.includes('draw')) {
       queries.push(`${baseQuery}(o:"draw" OR o:"card advantage")`);
-    }
-  }
-
-  if (types.includes('creature')) {
-    // Compare the card's mana value to its front characteristics, including face-only printings.
-    const front = focusCard.card_faces?.[0] ?? focusCard;
-    const power = parseInt(front.power ?? '0', 10);
-    const toughness = parseInt(front.toughness ?? '0', 10);
-
-    if (power >= 3 && cardManaValue(focusCard) <= 3) {
-      queries.push(`${baseQuery}(o:"haste" OR o:"attack" OR o:"combat")`);
-    }
-
-    if (toughness >= 4) {
-      queries.push(`${baseQuery}(o:"defender" OR o:"vigilance" OR o:"prevent")`);
-    }
-
-    if (oracleText.includes('when') || oracleText.includes('whenever')) {
-      queries.push(`${baseQuery}(o:"enters" OR o:"leaves" OR o:"sacrifice")`);
     }
   }
 
@@ -425,8 +374,10 @@ function buildOracleDerivedQueries(card: ScryfallCard, baseQuery: string): strin
   const queries: string[] = [];
 
   if (oracle.includes('instant or sorcery')) {
-    queries.push(`${prefix}o:"instant or sorcery"`);
-    queries.push(`${prefix}(t:instant or t:sorcery)`);
+    queries.push(
+      `${prefix}o:"instant or sorcery"`,
+      `${prefix}(t:instant or t:sorcery)`,
+    );
   }
 
   if (oracle.includes('treasure')) {
@@ -438,8 +389,10 @@ function buildOracleDerivedQueries(card: ScryfallCard, baseQuery: string): strin
   }
 
   if (typeLine.includes('wizard') || typeLine.includes('sorcerer')) {
-    queries.push(`${prefix}t:wizard`);
-    queries.push(`${prefix}(t:wizard or t:sorcerer or t:warlock or t:shaman)`);
+    queries.push(
+      `${prefix}t:wizard`,
+      `${prefix}(t:wizard or t:sorcerer or t:warlock or t:shaman)`,
+    );
   }
 
   return queries;
@@ -487,6 +440,25 @@ export function buildSynergyQueries(
   return buildSynergyCandidates(focusCard, params).map(candidate => candidate.query);
 }
 
+const enablers: Partial<Record<Mechanic, string>> = {
+  'life gain sources': '(o:lifelink OR (o:gain o:life))',
+  'draw effects': 'o:"draw "',
+  'token makers': 'o:create o:"creature token"',
+  'sacrifice outlets': 'o:sacrifice o:"creature:"',
+  'instants and sorceries': '(t:instant OR t:sorcery)',
+  artifacts: 't:artifact',
+  'self-mill': 'o:mill',
+};
+
+function enablerQueries(focus: ScryfallCard, base: string) {
+  const queries: string[] = [];
+  for (const need of synergyProfile(focus).needs) {
+    const clause = enablers[need];
+    if (clause) queries.push(base + clause);
+  }
+  return queries;
+}
+
 export function buildSynergyCandidates(
   focusCard: ScryfallCard | null,
   params: Omit<SynergyParams, 'limit'>
@@ -502,6 +474,7 @@ export function buildSynergyCandidates(
   const baseQuery = buildBaseQuery(effectiveParams);
 
   const synergyType = params.synergy_type;
+  if (synergyType === 'combo') return focusCard ? comboQueries(focusCard, baseQuery) : [];
   if (!focusCard || (synergyType === 'theme' && params.focus_card.toLowerCase() !== focusCard.name.toLowerCase())) {
     add('thematic', getThemeBasedSynergies(params.focus_card, baseQuery, synergyType));
     // A fuzzy card match may suggest useful queries if the theme has no hits.
@@ -514,6 +487,11 @@ export function buildSynergyCandidates(
     return candidates;
   }
 
+  if (!synergyType || synergyType === 'archetype' || synergyType === 'mechanic') {
+    const support = attackSupport(cardOracleText(focusCard), baseQuery);
+    if (support.length) return support;
+    add('semantic', enablerQueries(focusCard, baseQuery));
+  }
   add('semantic', getSemanticSynergies(focusCard, baseQuery));
   add('exact', getMechanicalSynergies(focusCard, baseQuery, synergyType));
   add('exact', buildOracleDerivedQueries(focusCard, baseQuery));
@@ -568,26 +546,34 @@ export function getFallbackQueries(theme: string, baseQuery: string): string[] {
   const words = normalizedTheme.split(/\s+/);
   for (const word of words) {
     if (word.length >= 3) {
-      queries.push(`${baseQuery}t:${word}`);
-      queries.push(`${baseQuery}o:${word}`);
+      queries.push(
+        `${baseQuery}t:${word}`,
+        `${baseQuery}o:${word}`,
+      );
     }
   }
 
   if (normalizedTheme.includes('artifact')) {
-    queries.push(`${baseQuery}t:artifact`);
-    queries.push(`${baseQuery}o:"artifact"`);
-    queries.push(`${baseQuery}(o:"metalcraft" OR o:"affinity" OR o:"improvise")`);
-    queries.push(`${baseQuery}t:equipment`);
+    queries.push(
+      `${baseQuery}t:artifact`,
+      `${baseQuery}o:"artifact"`,
+      `${baseQuery}(o:"metalcraft" OR o:"affinity" OR o:"improvise")`,
+      `${baseQuery}t:equipment`,
+    );
   }
 
   if (normalizedTheme.includes('enchantment')) {
-    queries.push(`${baseQuery}t:enchantment`);
-    queries.push(`${baseQuery}o:enchantment`);
+    queries.push(
+      `${baseQuery}t:enchantment`,
+      `${baseQuery}o:enchantment`,
+    );
   }
 
   if (normalizedTheme.includes('token')) {
-    queries.push(`${baseQuery}o:token`);
-    queries.push(`${baseQuery}o:create`);
+    queries.push(
+      `${baseQuery}o:token`,
+      `${baseQuery}o:create`,
+    );
   }
 
   return queries;
