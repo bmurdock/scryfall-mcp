@@ -394,9 +394,25 @@ describe('Under-Covered User-Facing Tools', () => {
         '((t:creature) AND (legal:modern) AND ((t:creature pow>=2) OR (o:"haste" OR o:"first strike")) AND (usd>=5) AND (usd<=15) AND (r:mythic) AND (is:firstprint) AND ("Questing Beast"))'
       );
       expect(text).toContain('# Questing Beast');
+      expect(text).toContain('USD price from 5 to 15 inclusive');
+      expect(text).toContain('first printing only');
+      expect(text).toContain('mythic rarity');
       expect(text).toContain('name text matching "Questing Beast"');
       expect(text).not.toContain('similar to "Questing Beast"');
       expect(tool.inputSchema.properties.similar_to.description).toContain('not semantic similarity');
+    });
+
+    it.each([
+      [{ min: 0 }, 'usd>=0', 'USD price at least 0'],
+      [{ max: 0 }, 'usd<=0', 'USD price at most 0'],
+      [{ min: 0, max: 3 }, '((usd>=0) AND (usd<=3))', 'USD price from 0 to 3 inclusive'],
+    ] as const)('explains the actual inclusive random-card bounds for %j', async (price_range, query, description) => {
+      const getRandomCard = vi.fn().mockResolvedValue({
+        id: 'test', name: 'Test Card', type_line: 'Creature', prices: {},
+      });
+      const result = await new RandomCardTool({ getRandomCard } as never).execute({ price_range });
+      expect(getRandomCard).toHaveBeenCalledWith(query);
+      expect(result.content[0].text).toContain(description);
     });
 
     it('returns a caller-friendly no-results message when filtered random search fails', async () => {

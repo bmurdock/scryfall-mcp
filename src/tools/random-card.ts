@@ -32,7 +32,7 @@ export class RandomCardTool {
       archetype: {
         type: 'string',
         enum: ['aggro', 'control', 'combo', 'midrange', 'ramp', 'tribal'],
-        description: 'Deck archetype preference'
+        description: 'Apply a heuristic search filter for this deck archetype'
       },
       price_range: {
         type: 'object',
@@ -40,12 +40,12 @@ export class RandomCardTool {
           min: {
             type: 'number',
             minimum: 0,
-            description: 'Minimum price'
+            description: 'Minimum price, inclusive'
           },
           max: {
             type: 'number',
             minimum: 0,
-            description: 'Maximum price'
+            description: 'Maximum price, inclusive'
           },
           currency: {
             type: 'string',
@@ -59,7 +59,7 @@ export class RandomCardTool {
       exclude_reprints: {
         type: 'boolean',
         default: false,
-        description: 'Exclude heavily reprinted cards'
+        description: 'Request first printings only (is:firstprint), regardless of later reprints'
       },
       similar_to: {
         type: 'string',
@@ -68,7 +68,7 @@ export class RandomCardTool {
       rarity_preference: {
         type: 'string',
         enum: ['common', 'uncommon', 'rare', 'mythic'],
-        description: 'Preferred rarity level'
+        description: 'Only return cards of this rarity'
       }
     },
     required: []
@@ -108,12 +108,12 @@ export class RandomCardTool {
       }
     }
 
-    // Add rarity preference
+    // Filter by the requested rarity
     if (params.rarity_preference) {
       queryParts.push(`r:${params.rarity_preference}`);
     }
 
-    // Add reprint exclusion (prefer first printings)
+    // Request first printings
     if (params.exclude_reprints) {
       queryParts.push('is:firstprint');
     }
@@ -175,16 +175,15 @@ export class RandomCardTool {
       if (params.archetype) filters.push(`${params.archetype} archetype`);
       if (params.rarity_preference) filters.push(`${params.rarity_preference} rarity`);
       if (params.price_range) {
-        const currency = params.price_range.currency || 'usd';
-        let priceDesc = `${currency.toUpperCase()} price`;
-        if (params.price_range.min && params.price_range.max) {
-          priceDesc += ` between ${params.price_range.min}-${params.price_range.max}`;
-        } else if (params.price_range.min) {
-          priceDesc += ` above ${params.price_range.min}`;
-        } else if (params.price_range.max) {
-          priceDesc += ` below ${params.price_range.max}`;
+        const { min, max, currency } = params.price_range;
+        const label = `${currency.toUpperCase()} price`;
+        if (min !== undefined && max !== undefined) {
+          filters.push(`${label} from ${min} to ${max} inclusive`);
+        } else if (min !== undefined) {
+          filters.push(`${label} at least ${min}`);
+        } else if (max !== undefined) {
+          filters.push(`${label} at most ${max}`);
         }
-        filters.push(priceDesc);
       }
       if (params.exclude_reprints) filters.push('first printing only');
       if (params.similar_to) filters.push(`name text matching "${params.similar_to}"`);
