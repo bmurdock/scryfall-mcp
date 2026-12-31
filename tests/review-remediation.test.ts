@@ -239,7 +239,7 @@ describe('F04: monetary context in natural language', () => {
 
 describe('F06: composition metrics', () => {
   const card = (name: string, cmc: number, type_line: string): ScryfallCard => ({
-    name, cmc, type_line, color_identity: [], prices: {}, rarity: 'common',
+    name, cmc, type_line, color_identity: [] as ScryfallCard['color_identity'], prices: {}, rarity: 'common',
   } as ScryfallCard);
 
   it('uses the nonland curve for strategy recommendations', async () => {

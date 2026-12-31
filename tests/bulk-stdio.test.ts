@@ -27,9 +27,10 @@ it('reads a snapshot above the default stdio message limit end to end and keeps 
     let pages = 0;
     do {
       const result = await client.readResource({ uri });
-      expect(result.contents[0].uri).toBe(uri);
-      const text = result.contents[0].text as string;
-      const page = JSON.parse(text);
+      const content = result.contents[0];
+      expect(content.uri).toBe(uri);
+      if (!('text' in content)) throw new Error(`Expected a text resource for ${uri}`);
+      const page = JSON.parse(content.text);
       const bytes = Buffer.byteLength(JSON.stringify(result));
       totalBytes += bytes;
       expect(bytes).toBeLessThan(1_100_000);

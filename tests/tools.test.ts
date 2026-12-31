@@ -1218,7 +1218,7 @@ describe('MCP Tools', () => {
     });
 
     it('should not expose commander as a public input parameter', () => {
-      expect(tool.inputSchema.properties.commander).toBeUndefined();
+      expect(tool.inputSchema.properties).not.toHaveProperty('commander');
     });
 
     it('should respect quantities in the deck list', async () => {

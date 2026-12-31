@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createConfiguredServer } from '../src/server.js';
+import type { ScryfallCard } from '../src/types/scryfall-api.js';
 
 const bolt = {
   id: 'bolt-en', oracle_id: 'bolt', name: 'Lightning Bolt', lang: 'en',
@@ -65,8 +66,9 @@ describe('structured tool results through the MCP SDK', () => {
     expect(display).toContain('M11 #149 · en');
     expect(display).toContain('M11 #149 · de');
     expect(display).toContain('Blitzschlag');
+    const printings: Pick<ScryfallCard, 'id' | 'oracle_id' | 'scryfall_uri' | 'lang' | 'printed_name'>[] = [bolt, translated];
     expect(text.structuredContent).toMatchObject({
-      cards: [bolt, translated].map(({ id, oracle_id, scryfall_uri, lang, printed_name }) =>
+      cards: printings.map(({ id, oracle_id, scryfall_uri, lang, printed_name }) =>
         ({ id, oracle_id, scryfall_uri, lang, ...(printed_name && { printed_name }) })),
     });
     expect(json.structuredContent).toEqual(text.structuredContent);

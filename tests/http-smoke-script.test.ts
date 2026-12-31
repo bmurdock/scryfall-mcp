@@ -24,7 +24,7 @@ describe('HTTP smoke session lifecycle', () => {
   it('deletes the initialized session after a successful smoke run', async () => {
     const { runSmoke } = await import('../scripts/smoke-http-mcp.mjs');
     const requests: Array<{ method: string; headers: Headers }> = [];
-    const fetchImpl = async (_url: string, init: RequestInit = {}) => {
+    const fetchImpl: typeof fetch = async (_url, init = {}) => {
       requests.push({ method: init.method ?? 'GET', headers: new Headers(init.headers) });
       if (init.method === 'DELETE') return new Response(null, { status: 204 });
       if (!init.method) return Response.json({ status: 'healthy' });
@@ -50,7 +50,7 @@ describe('HTTP smoke session lifecycle', () => {
   it('preserves the primary smoke error when session cleanup also fails', async () => {
     const { runSmoke } = await import('../scripts/smoke-http-mcp.mjs');
     const methods: string[] = [];
-    const fetchImpl = async (_url: string, init: RequestInit = {}) => {
+    const fetchImpl: typeof fetch = async (_url, init = {}) => {
       methods.push(init.method ?? 'GET');
       if (init.method === 'DELETE') return new Response('cleanup failed', { status: 500 });
       if (!init.method) return Response.json({ status: 'healthy' });

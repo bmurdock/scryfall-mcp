@@ -35,7 +35,6 @@ function createCard(
       timeless: "legal",
       gladiator: "legal",
       pioneer: "legal",
-      explorer: "legal",
       modern: "legal",
       legacy: "legal",
       pauper: "legal",
@@ -45,7 +44,8 @@ function createCard(
       oathbreaker: "legal",
       standardbrawl: "legal",
       brawl: "legal",
-      historicbrawl: "legal",
+      competitivebrawl: "legal",
+      tlr: "legal",
       alchemy: "legal",
       paupercommander: "legal",
       duel: "legal",
@@ -81,6 +81,7 @@ function createCard(
     booster: true,
     story_spotlight: false,
     prices: {},
+    related_uris: {},
     _synergy_layer: layer,
     ...overrides,
   };
@@ -89,7 +90,6 @@ function createCard(
 function makeCard(overrides: Partial<ScryfallCard>): ScryfallCard {
   return {
     ...createCard("focus"),
-    related_uris: {},
     ...overrides,
   };
 }
@@ -126,7 +126,6 @@ describe("buildSynergyQueries", () => {
       synergy_type: "theme",
       format: "brawl",
       include_lands: true,
-      limit: 20,
       arena_only: true,
     };
     const queries = buildSynergyQueries(makeCard({
@@ -154,7 +153,6 @@ describe("buildSynergyQueries", () => {
       synergy_type: "theme",
       format: "brawl",
       include_lands: false,
-      limit: 20,
       arena_only: true,
       color_identity: "UR",
     };
@@ -169,7 +167,6 @@ describe("buildSynergyQueries", () => {
     const queries = buildSynergyQueries(null, {
       focus_card: "artifact token theme",
       include_lands: true,
-      limit: 20,
       arena_only: false,
     });
 
@@ -181,7 +178,6 @@ describe("buildSynergyQueries", () => {
     const params = {
       focus_card: "Karn, the Great Creator",
       include_lands: true,
-      limit: 20,
       arena_only: false,
     };
 
@@ -199,7 +195,6 @@ describe("buildSynergyQueries", () => {
     const queries = buildSynergyQueries(null, {
       focus_card: "artifact theme",
       include_lands: true,
-      limit: 20,
       arena_only: false,
       color_identity: colorIdentity,
     });

@@ -31,9 +31,15 @@ const fixes = [
   { name: "fast-uri", minimum: [3, 1, 9] },
   { name: "body-parser", minimum: [2, 4, 0] },
   { name: "ip-address", minimum: [10, 7, 4] },
+  { name: "cross-spawn", minimum: [7, 1, 1] },
+  { name: "fast-copy", minimum: [3, 1, 0] },
+  { name: "hono", minimum: [4, 13, 26] },
+  { name: "proxy-addr", minimum: [2, 0, 8] },
+  { name: "stream-json", minimum: [3, 6, 1] },
+  { name: "zod", minimum: [4, 6, 6] },
 ];
 
-describe("October 28 runtime dependency remediation", () => {
+describe("runtime dependency remediation", () => {
   it.each(fixes)("keeps every locked and installed $name copy patched", ({ name, minimum }) => {
     const copies = Object.entries(lockfile.packages).filter(([path]) =>
       path.endsWith(`node_modules/${name}`)

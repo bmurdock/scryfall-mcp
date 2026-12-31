@@ -262,7 +262,8 @@ describe('AnalyzeDeckCompositionTool Brawl land recommendations', () => {
     });
 
     expect(result.isError).toBeUndefined();
-    expect(getCard.mock.calls.map(([params]) => params.identifier)).toEqual(['Steel Overseer']);
+    expect(getCard).toHaveBeenCalledTimes(1);
+    expect(getCard.mock.calls[0][0]).toMatchObject({ identifier: 'Steel Overseer' });
     expect(result.content[0].text).toContain('Total Cards: 2');
     expect(result.content[0].text).toContain('creatures: 2');
     expect(result.content[0].text).toContain('artifacts: 2');

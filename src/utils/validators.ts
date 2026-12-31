@@ -43,7 +43,7 @@ export function validateSearchCardsParams(params: unknown) {
     return SearchCardsParamsSchema.parse(params);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const firstError = error.errors[0];
+      const firstError = error.issues[0];
       throw new ValidationError(
         `Invalid parameter '${firstError.path.join(".")}': ${firstError.message}`,
         firstError.path.join(".")
@@ -61,7 +61,7 @@ export function validateGetCardParams(params: unknown) {
     return GetCardParamsSchema.parse(params);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const firstError = error.errors[0];
+      const firstError = error.issues[0];
       throw new ValidationError(
         `Invalid parameter '${firstError.path.join(".")}': ${firstError.message}`,
         firstError.path.join(".")
@@ -79,7 +79,7 @@ export function validateGetCardPricesParams(params: unknown) {
     return GetCardPricesParamsSchema.parse(params);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const firstError = error.errors[0];
+      const firstError = error.issues[0];
       throw new ValidationError(
         `Invalid parameter '${firstError.path.join(".")}': ${firstError.message}`,
         firstError.path.join(".")
@@ -97,7 +97,7 @@ export function validateRandomCardParams(params: unknown) {
     return RandomCardParamsSchema.parse(params);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const firstError = error.errors[0];
+      const firstError = error.issues[0];
       throw new ValidationError(
         `Invalid parameter '${firstError.path.join(".")}': ${firstError.message}`,
         firstError.path.join(".")
@@ -115,7 +115,7 @@ export function validateSearchSetsParams(params: unknown) {
     return SearchSetsParamsSchema.parse(params);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const firstError = error.errors[0];
+      const firstError = error.issues[0];
       throw new ValidationError(
         `Invalid parameter '${firstError.path.join(".")}': ${firstError.message}`,
         firstError.path.join(".")
@@ -133,7 +133,7 @@ export function validateBuildQueryParams(params: unknown) {
     return BuildQueryParamsSchema.parse(params);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const firstError = error.errors[0];
+      const firstError = error.issues[0];
       const fieldPath = firstError.path.join(".");
 
       // Provide helpful error messages for common issues
@@ -144,9 +144,9 @@ export function validateBuildQueryParams(params: unknown) {
           "Natural query cannot be empty. Please provide a description of what you want to find.";
       } else if (fieldPath === "natural_query" && firstError.code === "too_big") {
         message = "Natural query is too long. Please keep it under 500 characters.";
-      } else if (fieldPath === "format" && firstError.code === "invalid_enum_value") {
+      } else if (fieldPath === "format" && firstError.code === "invalid_value") {
         message = `Invalid format. Valid formats are: ${QUERY_FORMATS.join(", ")}.`;
-      } else if (fieldPath === "optimize_for" && firstError.code === "invalid_enum_value") {
+      } else if (fieldPath === "optimize_for" && firstError.code === "invalid_value") {
         message = `Invalid optimization strategy. Valid options are: precision, recall, discovery, budget.`;
       } else if (fieldPath === "max_results") {
         message = "Max results must be an integer between 1 and 175.";

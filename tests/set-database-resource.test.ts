@@ -16,7 +16,7 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function createSet(overrides: Partial<ScryfallSet> = {}): ScryfallSet {
+function createSet(overrides: Partial<ScryfallSet> & { toJSON?: () => unknown } = {}): ScryfallSet {
   return {
     object: "set",
     id: "set-id",

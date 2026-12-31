@@ -17,7 +17,7 @@ export interface ManaBaseParams {
   average_cmc?: number;
   budget: string;
   color_intensity?: Record<string, number>;
-  special_requirements: string[];
+  special_requirements: readonly string[];
 }
 
 export interface LandRecommendation {

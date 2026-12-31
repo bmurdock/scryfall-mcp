@@ -1,5 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import { BuildScryfallQueryTool } from "../src/tools/build-scryfall-query.js";
+import { validateBuildQueryParams } from "../src/utils/validators.js";
+
+describe("build query validation", () => {
+  it.each([
+    ["format", "Invalid format. Valid formats are"],
+    ["optimize_for", "Invalid optimization strategy. Valid options are"],
+  ])("preserves the guidance for invalid %s values", (field, message) => {
+    expect(() => validateBuildQueryParams({ natural_query: "elves", [field]: "unknown" }))
+      .toThrow(message);
+  });
+
+  it("normalizes input and applies nested defaults", () => {
+    expect(validateBuildQueryParams({
+      natural_query: "  elves ", format: " Modern ", price_budget: { max: 5 },
+    })).toMatchObject({
+      natural_query: "elves", format: "modern", optimize_for: "precision",
+      max_results: 20, price_budget: { max: 5, currency: "usd" },
+    });
+  });
+});
 
 describe("BuildScryfallQueryTool", () => {
   it("advertises the required nested price budget maximum", () => {

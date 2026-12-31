@@ -7,6 +7,7 @@ import { currentRequestSignal } from '../services/request-context.js';
  */
 
 import { ScryfallClient } from '../services/scryfall-client.js';
+import type { ToolResponse } from '../types/mcp-registry.js';
 import { queryOutput } from '../types/tool-outputs.js';
 import { NaturalLanguageParser } from '../natural-language/parser.js';
 import { QueryBuilderEngine } from '../natural-language/query-builder.js';
@@ -102,7 +103,7 @@ export class BuildScryfallQueryTool {
     private readonly queryBuilder = new QueryBuilderEngine(new ConceptExtractor(), scryfallClient)
   ) {}
 
-  async execute(args: unknown) {
+  async execute(args: unknown): Promise<ToolResponse> {
     try {
       // Validate input parameters
       const params = validateBuildQueryParams(args);

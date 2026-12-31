@@ -70,7 +70,7 @@ describe('bulk resource lifetime', () => {
       const next = runtime.client.readResource({ uri: 'card-database://bulk' });
       await vi.waitFor(() => expect(source.fetchMock).toHaveBeenCalledTimes(2));
       source.finish();
-      expect((await next).contents[0].text).toContain('"total_cards":1');
+      expect((await next).contents[0]).toMatchObject({ text: expect.stringContaining('"total_cards":1') });
     } finally { source.finish(); await runtime.close(); }
   });
 
@@ -88,7 +88,7 @@ describe('bulk resource lifetime', () => {
       await first;
       expect(source.signal()?.aborted).toBe(false);
       source.finish();
-      expect((await second).contents[0].text).toContain('"total_cards":1');
+      expect((await second).contents[0]).toMatchObject({ text: expect.stringContaining('"total_cards":1') });
       expect(source.fetchMock).toHaveBeenCalledTimes(1);
     } finally { source.finish(); await runtime.close(); }
   });

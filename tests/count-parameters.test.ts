@@ -39,7 +39,7 @@ for (const { tool, args, key, min, max } of cases) {
     });
 
     it('advertises integer bounds and accepts both endpoints and the default', async () => {
-      const schema = tool.inputSchema.properties as Record<string, { type: string; minimum: number; maximum?: number }>;
+      const schema: Record<string, { type: string; minimum?: number; maximum?: number }> = tool.inputSchema.properties;
       expect(schema[key]).toMatchObject({ type: 'integer', minimum: min });
       expect(schema[key].maximum).toBe(max);
       for (const value of [undefined, min, ...(max ? [max] : [])]) {

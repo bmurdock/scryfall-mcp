@@ -1,5 +1,6 @@
 import { expectLog } from "./helpers/expected-logs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { request, type Server } from "node:http";
@@ -63,7 +64,7 @@ describe("HTTP transport entrypoint", () => {
         "Content-Encoding": "gzip",
         Accept: "application/json, text/event-stream",
       },
-      body: gzipSync(Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }))),
+      body: new Uint8Array(gzipSync(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }))),
     });
 
     expect(response.status).toBe(400);
@@ -102,10 +103,11 @@ describe("HTTP transport entrypoint", () => {
     });
 
     expect(result.isError).toBeFalsy();
-    expect(result.content[0].type).toBe("text");
-    if (result.content[0].type === "text") {
-      expect(result.content[0].text).toContain("**Mana Base Suggestion**");
-      expect(result.content[0].text).toContain("• Colors: WU");
+    const { content } = CallToolResultSchema.parse(result);
+    expect(content[0].type).toBe("text");
+    if (content[0].type === "text") {
+      expect(content[0].text).toContain("**Mana Base Suggestion**");
+      expect(content[0].text).toContain("• Colors: WU");
     }
 
     await transport.close();
@@ -554,10 +556,14 @@ describe("HTTP transport entrypoint", () => {
       vi.advanceTimersByTime(100);
       await expect(client.ping()).resolves.toEqual({});
       finish();
-      const first = JSON.parse((await read).contents[0].text as string);
+      const firstPage = (await read).contents[0];
+      if (!("text" in firstPage)) throw new Error("Expected a text snapshot");
+      const first = JSON.parse(firstPage.text);
       expect(first.total_cards).toBe(251);
       const last = await client.readResource({ uri: first.next_page });
-      expect(JSON.parse(last.contents[0].text as string)).toMatchObject({ has_more: false, data: [{ id: "250" }] });
+      const lastPage = last.contents[0];
+      if (!("text" in lastPage)) throw new Error("Expected a text snapshot page");
+      expect(JSON.parse(lastPage.text)).toMatchObject({ has_more: false, data: [{ id: "250" }] });
     } finally {
       finish();
       await transport.close().catch(() => undefined);
