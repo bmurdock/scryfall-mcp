@@ -62,8 +62,33 @@ describe('player questions with mandatory qualifiers', () => {
   });
 
   it.each([
+    'blue creatures with no infect', 'creatures without ninjutsu', 'creatures with ninjutsu or flying',
+    'creatures with infect except blue', 'avoid creatures with infect', 'black creatures preferably with toxic',
+    'rare creatures with ninjutsu', 'cards that do not give creatures infect', 'cards that give creatures infect usd>10',
+  ])('does not test a fallback that could drop a condition in %s', async text => {
+    const result = await build(text, { test_query: true });
+    expect(result.searchCards).not.toHaveBeenCalled();
+  });
+
+  it('retains explicit format and budget when testing a keyword fallback', async () => {
+    const result = await build('creatures with ninjutsu', {
+      format: 'modern', price_budget: { max: 3, currency: 'usd' }, test_query: true, include_alternatives: true,
+    });
+    for (const clause of ['f:modern', 'usd<=3', 't:creature', 'o:ninjutsu']) expect(result.query).toContain(clause);
+    expect(result.alternates).toEqual([]);
+    expect(result.searchCards).toHaveBeenCalledTimes(1);
+  });
+
+  it('tests a literal keyword fallback without dropping the creature requirement', async () => {
+    const r = await build('creatures with ninjutsu', { test_query: true });
+    expect(r.text).toContain('Partial interpretation');
+    expect(r.query).toContain('t:creature');
+    expect(r.query).toContain('o:ninjutsu');
+    expect(r.searchCards).toHaveBeenCalledWith({ query: r.query, limit: 1 });
+  });
+
+  it.each([
     ['rare blue instants', 'rare'],
-    ['creatures with ninjutsu', 'ninjutsu'],
     ['blue creatures, preferably with landfall', 'landfall'],
     ['artifacts that produce mana', 'produce mana'],
   ])('identifies unhandled words in %s even with explanations disabled', async (input, missing) => {
